@@ -1,0 +1,319 @@
+// Export engine: MP4/MOV (H.264 + AAC) -> edited MP4, entirely inside the browser.
+// Pipeline: mp4box reads the sample table -> VideoDecoder (GPU) -> canvas (watermark, captions,
+// layout) -> VideoEncoder (GPU) -> mp4-muxer -> file on disk. Audio is copied without re-encoding.
+import { Muxer, ArrayBufferTarget, FileSystemWritableFileStreamTarget } from '../lib/mp4-muxer.mjs';
+import { renderFrame } from './render.js';
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------- reading the file ----------
+
+export async function probeMP4(file) {
+  if (typeof MP4Box === 'undefined') return { ok: false, reason: 'The MP4 reader library did not load.' };
+  const mp4 = MP4Box.createFile();
+  let ready = false;
+  const info = await new Promise((resolve, reject) => {
+    mp4.onError = e => reject(new Error('Could not read this file as MP4/MOV (' + e + ')'));
+    mp4.onReady = i => { ready = true; resolve(i); };
+    (async () => {
+      try {
+        const CH = 4 * 1024 * 1024;
+        let offset = 0;
+        while (!ready && offset < file.size) {
+          const buf = await file.slice(offset, offset + CH).arrayBuffer();
+          buf.fileStart = offset;
+          const next = mp4.appendBuffer(buf);
+          offset = (typeof next === 'number' && next > offset) ? next : offset + buf.byteLength;
+        }
+        if (!ready) reject(new Error('This does not look like an MP4/MOV file.'));
+      } catch (e) { reject(e); }
+    })();
+  }).catch(e => ({ error: e }));
+
+  if (info.error) return { ok: false, reason: info.error.message };
+
+  const vInfo = info.videoTracks && info.videoTracks[0];
+  if (!vInfo) return { ok: false, reason: 'No video track found.' };
+  const vTrak = mp4.getTrackById(vInfo.id);
+  const entry = vTrak.mdia.minf.stbl.stsd.entries[0];
+  const box = entry.avcC || entry.hvcC || entry.vpcC || entry.av1C;
+  let description;
+  if (box) {
+    const ds = new DataStream(undefined, 0, DataStream.BIG_ENDIAN);
+    box.write(ds);
+    description = new Uint8Array(ds.buffer, 8);
+  }
+  const m = vTrak.tkhd.matrix;
+  let rotation = Math.round(Math.atan2(m[1], m[0]) * 180 / Math.PI);
+  if (rotation < 0) rotation += 360;
+  if (![0, 90, 180, 270].includes(rotation)) rotation = 0;
+
+  const vTs = vTrak.samples[0] ? vTrak.samples[0].timescale : vInfo.timescale;
+  const codedW = entry.width, codedH = entry.height;
+  const swap = rotation === 90 || rotation === 270;
+  const video = {
+    id: vInfo.id,
+    codec: vInfo.codec,
+    timescale: vTs,
+    offset: editOffset(vTrak, vTs),
+    samples: vTrak.samples,
+    description,
+    codedW, codedH,
+    rotation,
+    dispW: swap ? codedH : codedW,
+    dispH: swap ? codedW : codedH,
+    duration: vInfo.duration / vInfo.timescale,
+  };
+
+  let audio = null;
+  const aInfo = info.audioTracks && info.audioTracks[0];
+  if (aInfo) {
+    const aTrak = mp4.getTrackById(aInfo.id);
+    const aEntry = aTrak.mdia.minf.stbl.stsd.entries[0];
+    let asc;
+    try { asc = new Uint8Array(aEntry.esds.esd.descs[0].descs[0].data); } catch (e) { asc = null; }
+    audio = {
+      id: aInfo.id,
+      codec: aInfo.codec,
+      timescale: aTrak.samples[0] ? aTrak.samples[0].timescale : aInfo.timescale,
+      offset: editOffset(aTrak, aTrak.samples[0] ? aTrak.samples[0].timescale : aInfo.timescale),
+      samples: aTrak.samples,
+      channels: aInfo.audio ? aInfo.audio.channel_count : 2,
+      sampleRate: aInfo.audio ? aInfo.audio.sample_rate : 44100,
+      asc,
+      isAAC: /^mp4a\.40\./.test(aInfo.codec) && !!asc,
+    };
+  }
+
+  const fps = video.samples.length / Math.max(0.001, video.duration);
+  const notes = [];
+  if (audio && !audio.isAAC) notes.push('Audio is not AAC, so it cannot be copied (the export would have no sound).');
+  return { ok: true, video, audio, fps, notes, file };
+}
+
+// Some files (B-frames, AAC priming) carry an "edit list" that shifts where playback starts.
+// The preview player honours it, so the export must too.
+function editOffset(trak, timescale) {
+  try {
+    const e = trak.edts && trak.edts.elst && trak.edts.elst.entries;
+    const first = e && e.find(x => x.media_time >= 0);
+    return first ? first.media_time / timescale : 0;
+  } catch (err) { return 0; }
+}
+
+// Cached range reader: far fewer disk reads than one read per sample.
+function makeReader(file) {
+  let base = -1, buf = null;
+  const WIN = 8 * 1024 * 1024;
+  return async function read(offset, size) {
+    if (!buf || offset < base || offset + size > base + buf.byteLength) {
+      const len = Math.max(WIN, size);
+      base = offset;
+      buf = new Uint8Array(await file.slice(offset, offset + len).arrayBuffer());
+    }
+    return buf.subarray(offset - base, offset - base + size);
+  };
+}
+
+// ---------- the export ----------
+
+export async function exportVideo(opts) {
+  const {
+    probe, segments, W, H, project, resources,
+    bitrate, maxFps, keepAudio, target, fileHandle, onProgress, signal,
+  } = opts;
+  const v = probe.video;
+  const a = (keepAudio && probe.audio && probe.audio.isAAC) ? probe.audio : null;
+
+  if (!window.VideoDecoder || !window.VideoEncoder) throw new Error('This browser has no WebCodecs. Please use Chrome or Edge.');
+
+  const decCfg = { codec: v.codec, codedWidth: v.codedW, codedHeight: v.codedH, description: v.description };
+  const decSupport = await VideoDecoder.isConfigSupported(decCfg).catch(() => ({ supported: false }));
+  if (!decSupport.supported) {
+    throw new Error(`This computer cannot decode this video's format (${v.codec}). If it is a phone video, set the camera to "Most compatible" (H.264).`);
+  }
+
+  // pick an encoder configuration the machine supports
+  const bigFrame = W * H > 2300000;
+  const codecs = bigFrame ? ['avc1.640033', 'avc1.64002A'] : ['avc1.64002A', 'avc1.4D4028', 'avc1.42E01F'];
+  let encCfg = null;
+  for (const hw of ['prefer-hardware', 'prefer-software']) {
+    for (const codec of codecs) {
+      const cfg = {
+        codec, width: W, height: H, bitrate: Math.round(bitrate),
+        framerate: Math.min(maxFps || 999, Math.max(1, Math.round(probe.fps))),
+        hardwareAcceleration: hw, avc: { format: 'avc' }, latencyMode: 'quality',
+      };
+      const s = await VideoEncoder.isConfigSupported(cfg).catch(() => ({ supported: false }));
+      if (s.supported) { encCfg = s.config ? { ...cfg, ...s.config } : cfg; encCfg.hardwareAcceleration = hw; break; }
+    }
+    if (encCfg) break;
+  }
+  if (!encCfg) throw new Error('This browser cannot encode H.264 video here.');
+
+  // output target
+  let outTarget, writable = null, fastStart;
+  if (target === 'file') {
+    writable = await fileHandle.createWritable();
+    outTarget = new FileSystemWritableFileStreamTarget(writable, { chunkSize: 8 * 1024 * 1024 });
+    fastStart = false;
+  } else {
+    outTarget = new ArrayBufferTarget();
+    fastStart = 'in-memory';
+  }
+  const muxer = new Muxer({
+    target: outTarget,
+    video: { codec: 'avc', width: W, height: H },
+    audio: a ? { codec: 'aac', numberOfChannels: a.channels, sampleRate: a.sampleRate } : undefined,
+    fastStart,
+    firstTimestampBehavior: 'cross-track-offset',
+  });
+
+  const canvas = new OffscreenCanvas(W, H);
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  let failure = null;
+  const encoder = new VideoEncoder({
+    output: (chunk, meta) => { try { muxer.addVideoChunk(chunk, meta); } catch (e) { failure = failure || e; } },
+    error: e => { failure = failure || e; },
+  });
+  encoder.configure(encCfg);
+
+  const decoder = new VideoDecoder({ output: onFrame, error: e => { failure = failure || e; } });
+  decoder.configure(decCfg);
+
+  const readVideo = makeReader(probe.file);
+  const readAudio = makeReader(probe.file);
+  const total = segments.reduce((s, x) => s + (x.e - x.s), 0);
+  const t0 = performance.now();
+  let outOffset = 0;               // seconds, start of the current segment on the output timeline
+  let seg = null;
+  let lastKeyUs = -1e12, lastOutUs = -1e12, framesOut = 0;
+  const minGapUs = maxFps ? (1e6 / maxFps) * 0.9 : 0;
+  let firstAudioMeta = a ? { decoderConfig: { codec: a.codec, numberOfChannels: a.channels, sampleRate: a.sampleRate, description: a.asc } } : null;
+  let aPtr = 0, aEnd = 0;
+
+  function onFrame(frame) {
+    try {
+      const startUs = seg.s * 1e6, endUs = seg.e * 1e6;
+      const tsUs = frame.timestamp - v.offset * 1e6;
+      if (tsUs < startUs - 500 || tsUs >= endUs) return;
+      const outUs = Math.round((tsUs - startUs) + outOffset * 1e6);
+      if (minGapUs && outUs - lastOutUs < minGapUs) return;
+      renderFrame(ctx, W, H, frame, v.dispW, v.dispH, v.rotation, project, resources, tsUs / 1e6);
+      const vf = new VideoFrame(canvas, { timestamp: outUs, duration: frame.duration || undefined });
+      const key = outUs - lastKeyUs >= 2e6;
+      if (key) lastKeyUs = outUs;
+      encoder.encode(vf, { keyFrame: key });
+      vf.close();
+      lastOutUs = outUs;
+      framesOut++;
+    } catch (e) { failure = failure || e; }
+    finally { frame.close(); }
+  }
+
+  function pumpAudio(untilOutSec) {
+    if (!a) return;
+    const ts = a.timescale;
+    while (aPtr < aEnd) {
+      const s = a.samples[aPtr];
+      const tSec = s.cts / ts - a.offset;
+      const outSec = tSec - seg.s + outOffset;
+      if (outSec > untilOutSec) break;
+      aPtr++;
+      queueAudioSample(s, tSec, ts);
+    }
+  }
+  const pendingAudio = [];
+  function queueAudioSample(s, tSec, ts) {
+    pendingAudio.push([s, tSec, ts]);
+  }
+  async function flushAudioQueue() {
+    while (pendingAudio.length) {
+      const [s, tSec, ts] = pendingAudio.shift();
+      const data = await readAudio(s.offset, s.size);
+      const dur = s.duration / ts;
+      let outSec = tSec - seg.s + outOffset;
+      if (outSec < outOffset) outSec = outOffset;
+      muxer.addAudioChunkRaw(new Uint8Array(data), 'key', Math.round(outSec * 1e6), Math.round(dur * 1e6), firstAudioMeta || undefined);
+      firstAudioMeta = null;
+    }
+  }
+
+  async function runSegment(sg) {
+    seg = sg;
+    const ts = v.timescale;
+    const startTs = sg.s * ts, endTs = sg.e * ts;
+    const offTs = v.offset * ts;
+    const S = v.samples;
+
+    // first sample (in display order) at/after the start, then back up to a key frame
+    let i0 = -1, best = Infinity;
+    for (let i = 0; i < S.length; i++) {
+      if (S[i].cts - offTs >= startTs - 1 && S[i].cts < best) { best = S[i].cts; i0 = i; }
+    }
+    if (i0 < 0) return;
+    let j = i0;
+    while (j > 0 && !S[j].is_sync) j--;
+
+    if (a) {
+      const at = a.timescale;
+      aPtr = 0;
+      while (aPtr < a.samples.length && (a.samples[aPtr].cts + a.samples[aPtr].duration) / at - a.offset <= sg.s) aPtr++;
+      aEnd = aPtr;
+      while (aEnd < a.samples.length && a.samples[aEnd].cts / at - a.offset < sg.e) aEnd++;
+    }
+
+    for (let k = j; k < S.length && S[k].dts < endTs + offTs; k++) {
+      if (signal && signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+      if (failure) throw failure;
+      const s = S[k];
+      while ((decoder.decodeQueueSize > 16 || encoder.encodeQueueSize > 16) && !failure) await sleep(2);
+      const data = await readVideo(s.offset, s.size);
+      decoder.decode(new EncodedVideoChunk({
+        type: s.is_sync ? 'key' : 'delta',
+        timestamp: Math.round(s.cts * 1e6 / ts),
+        duration: Math.round(s.duration * 1e6 / ts),
+        data: data.slice(),            // own copy: the cached window gets replaced
+      }));
+      if (a) {
+        pumpAudio((s.dts / ts - v.offset) - sg.s + outOffset);
+        await flushAudioQueue();
+      }
+      if (k % 15 === 0 && onProgress) {
+        const done = Math.max(0, Math.min(total, outOffset + (s.cts / ts - v.offset - sg.s)));
+        onProgress({ done, total, elapsed: (performance.now() - t0) / 1000 });
+        await sleep(0);
+      }
+    }
+    await decoder.flush();
+    if (a) { pumpAudio(Infinity); await flushAudioQueue(); }
+    outOffset += sg.e - sg.s;
+  }
+
+  try {
+    for (const sg of segments) await runSegment(sg);
+    if (failure) throw failure;
+    await encoder.flush();
+    if (failure) throw failure;
+    muxer.finalize();
+    if (writable) await writable.close();
+  } catch (e) {
+    try { decoder.close(); } catch (_) { /* ignore */ }
+    try { encoder.close(); } catch (_) { /* ignore */ }
+    if (writable) { try { await writable.abort(); } catch (_) { /* ignore */ } }
+    throw e;
+  }
+  try { decoder.close(); encoder.close(); } catch (_) { /* ignore */ }
+
+  const elapsed = (performance.now() - t0) / 1000;
+  onProgress && onProgress({ done: total, total, elapsed });
+  const result = {
+    seconds: elapsed, videoSeconds: total, speed: total / Math.max(0.001, elapsed),
+    frames: framesOut, hardware: encCfg.hardwareAcceleration, codec: encCfg.codec,
+    audioKept: !!a,
+  };
+  if (target !== 'file') result.blob = new Blob([outTarget.buffer], { type: 'video/mp4' });
+  else result.bytes = null;
+  return result;
+}

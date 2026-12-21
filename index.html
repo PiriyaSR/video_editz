@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lecture Video Editor</title>
+  <meta name="theme-color" content="#15171c">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 1</span></div>
+  <div class="top-actions">
+    <button id="btnOpen" class="primary">Open video</button>
+    <span id="chip" class="chip">No video loaded</span>
+    <span id="saved" class="saved"></span>
+    <button id="btnBackup" class="ghost" title="Download all your watermarks and project settings as one file">Save backup</button>
+    <button id="btnRestore" class="ghost" title="Load a backup file">Load backup</button>
+  </div>
+  <input type="file" id="fileInput" accept="video/*,.mp4,.mov,.m4v" hidden>
+  <input type="file" id="restoreInput" accept=".json,application/json" hidden>
+</header>
+
+<main>
+  <section id="stage">
+    <div id="canvasWrap">
+      <canvas id="preview" width="960" height="540"></canvas>
+      <div id="dropzone">
+        <div class="dz-icon">📂</div>
+        <div><b>Open a video</b> or drop it here</div>
+        <div class="muted">Your video never leaves this computer. Nothing is uploaded.</div>
+      </div>
+      <div id="syncBanner" class="sync-banner" hidden></div>
+    </div>
+    <video id="vid" playsinline preload="auto"></video>
+
+    <div class="transport">
+      <button id="btnBack" title="Back 5 seconds (Shift+Left)">⏪</button>
+      <button id="btnPlay" class="primary big" title="Play / pause (Space)">▶</button>
+      <button id="btnFwd" title="Forward 5 seconds (Shift+Right)">⏩</button>
+      <span id="timeLabel" class="time">00:00.00 / 00:00.00</span>
+      <span id="editedLabel" class="muted"></span>
+    </div>
+
+    <div class="seekwrap">
+      <div id="marks"></div>
+      <input type="range" id="seek" min="0" max="1" step="0.01" value="0">
+    </div>
+
+    <div class="trimrow">
+      <button id="btnIn" title="Keep video from here (I)">[ Start here <kbd>I</kbd></button>
+      <button id="btnOut" title="Keep video until here (O)">End here <kbd>O</kbd> ]</button>
+      <span class="sep"></span>
+      <button id="btnCutStart" title="Mark where a removed section starts (X)">✂ Cut from here <kbd>X</kbd></button>
+      <button id="btnCutEnd" title="Remove the section up to here (C)">…to here <kbd>C</kbd></button>
+      <span id="trimInfo" class="muted"></span>
+    </div>
+    <div id="cutList" class="cutlist"></div>
+    <div class="hint muted">Shortcuts: Space play/pause · ←/→ one frame · Shift+←/→ 5 seconds · I / O trim · X / C cut a section</div>
+  </section>
+
+  <aside id="panel">
+    <nav class="tabs">
+      <button data-tab="format" class="active">Format</button>
+      <button data-tab="wm">Watermark</button>
+      <button data-tab="cap">Captions</button>
+      <button data-tab="exp">Export</button>
+    </nav>
+
+    <!-- FORMAT -->
+    <div class="tab" id="tab-format">
+      <label>Where will this video go?
+        <select id="fmtPreset"></select>
+      </label>
+      <label>If the shape is different from your video
+        <select id="fmtFit">
+          <option value="fit">Show the whole picture (with a background around it)</option>
+          <option value="fill">Fill the frame (crop the edges)</option>
+        </select>
+      </label>
+      <div id="fmtBgRow">
+        <label>Background around the picture
+          <select id="fmtBg">
+            <option value="blur">Blurred copy of the video</option>
+            <option value="black">Black</option>
+            <option value="color">Solid colour</option>
+          </select>
+        </label>
+        <label id="fmtColorRow">Colour <input type="color" id="fmtColor" value="#000000"></label>
+      </div>
+      <label id="fmtCropRow">Which part to keep when cropping
+        <input type="range" id="fmtCropX" min="0" max="1" step="0.01" value="0.5">
+        <span class="muted small">left ← → right</span>
+      </label>
+      <label class="check"><input type="checkbox" id="fmtGuides"> Show safe-zone guide in the preview (for stories/reels)</label>
+      <p class="muted small">Apps place buttons and captions over stories and reels. Keep important text inside the dashed box. The guide is approximate and is never exported.</p>
+    </div>
+
+    <!-- WATERMARK -->
+    <div class="tab" id="tab-wm" hidden>
+      <label class="check"><input type="checkbox" id="wmEnabled"> Show a watermark on this video</label>
+      <div class="row">
+        <select id="wmSelect" class="grow"></select>
+      </div>
+      <div class="row wrap">
+        <button id="wmNewText">+ Text</button>
+        <button id="wmNewImage">+ Image / logo</button>
+        <button id="wmDup">Duplicate</button>
+        <button id="wmDel" class="danger">Delete</button>
+      </div>
+      <input type="file" id="wmImageInput" accept="image/*" hidden>
+      <div id="wmEditor" hidden>
+        <p class="muted small">Changes are saved into the selected watermark. Use <b>Duplicate</b> to make a variation.</p>
+        <label>Name <input type="text" id="wmName"></label>
+        <div id="wmTextBox">
+          <label>Text <textarea id="wmText" rows="2"></textarea></label>
+          <div class="row wrap">
+            <label>Font <select id="wmFont"></select></label>
+            <label class="check"><input type="checkbox" id="wmBold"> Bold</label>
+          </div>
+          <div class="row wrap">
+            <label>Colour <input type="color" id="wmColor"></label>
+            <label class="check"><input type="checkbox" id="wmOutline"> Outline</label>
+            <label>Outline colour <input type="color" id="wmOutlineColor"></label>
+            <label class="check"><input type="checkbox" id="wmShadow"> Shadow</label>
+          </div>
+        </div>
+        <div id="wmImageBox" class="row">
+          <button id="wmReplaceImage">Choose a different image…</button>
+        </div>
+        <label>Size <input type="range" id="wmSize" min="1" max="70" step="0.5"></label>
+        <label>Transparency (right = solid) <input type="range" id="wmOpacity" min="0.05" max="1" step="0.01"></label>
+        <label>Tilt <input type="range" id="wmRot" min="-90" max="90" step="1"></label>
+        <div class="muted small">Position — click a spot, or drag the watermark in the preview:</div>
+        <div class="posgrid" id="wmPos"></div>
+      </div>
+    </div>
+
+    <!-- CAPTIONS -->
+    <div class="tab" id="tab-cap" hidden>
+      <label class="check"><input type="checkbox" id="capEnabled" checked> Show captions in the video</label>
+      <label>Paste your caption text here (one caption per line)
+        <textarea id="capScript" rows="6" placeholder="Paste your script here.&#10;One line = one caption.&#10;Tamil, English or both."></textarea>
+      </label>
+      <div class="row wrap">
+        <label>Split long lines at <input type="number" id="capMax" min="10" max="120" value="42" style="width:64px"> characters</label>
+      </div>
+      <div class="row wrap">
+        <button id="capMake" class="primary">Make captions from this text</button>
+        <button id="capSync" title="Play the video and tap Enter as each line starts">Tap-to-sync</button>
+      </div>
+      <p class="muted small" id="capHelp">“Make captions” spreads the lines across your video by length. For exact timing use <b>Tap-to-sync</b>. You can also paste an SRT file's text, or lines that start with a time like <code>01:23 text</code>.</p>
+
+      <details>
+        <summary>Caption look</summary>
+        <label>Font <select id="capFont"></select></label>
+        <label>Size <input type="range" id="capSize" min="2" max="12" step="0.1"></label>
+        <label>Position
+          <select id="capPos"><option value="bottom">Bottom</option><option value="middle">Middle</option><option value="top">Top</option></select>
+        </label>
+        <label>Distance from edge <input type="range" id="capMargin" min="0" max="30" step="0.5"></label>
+        <div class="row wrap">
+          <label>Text colour <input type="color" id="capColor"></label>
+          <label class="check"><input type="checkbox" id="capBold"> Bold</label>
+          <label class="check"><input type="checkbox" id="capOutline"> Outline</label>
+        </div>
+        <label>Dark box behind text <input type="range" id="capBg" min="0" max="1" step="0.05"></label>
+      </details>
+
+      <div class="row wrap">
+        <button id="capAdd">+ Add caption at current time</button>
+        <button id="capImport">Import .srt</button>
+        <button id="capExport">Save .srt</button>
+        <button id="capClear" class="danger">Clear all</button>
+      </div>
+      <input type="file" id="srtInput" accept=".srt,.txt,text/plain" hidden>
+      <div class="row wrap">
+        <label>Shift all captions by <input type="number" id="capShift" value="0" step="0.1" style="width:70px"> s</label>
+        <button id="capShiftBtn">Apply</button>
+      </div>
+      <div id="cueList" class="cuelist"></div>
+    </div>
+
+    <!-- EXPORT -->
+    <div class="tab" id="tab-exp" hidden>
+      <div id="expInfo" class="muted small"></div>
+      <label>Quality
+        <select id="expQuality">
+          <option value="small">Small file (fast, fine for talking-head or slides)</option>
+          <option value="standard" selected>Standard (good for lectures and screen recordings)</option>
+          <option value="high">High (sharper, bigger file)</option>
+        </select>
+      </label>
+      <label>Frames per second
+        <select id="expFps">
+          <option value="0">Keep original</option>
+          <option value="30">Max 30 (faster for 60 fps recordings)</option>
+          <option value="24">Max 24</option>
+          <option value="15">Max 15 (slides / lectures, fastest)</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="expAudio" checked> Keep the sound</label>
+      <label class="check"><input type="checkbox" id="expDisk" checked> Save straight to disk (best for long videos)</label>
+      <div class="row wrap">
+        <button id="btnExport" class="primary big">Export MP4</button>
+        <button id="btnBench" title="Exports the first 20 seconds in memory and tells you how fast this computer is. Nothing is saved.">Test speed (20 s)</button>
+        <button id="btnCancel" class="danger" hidden>Cancel</button>
+      </div>
+      <div id="progWrap" hidden>
+        <div class="bar"><div id="progBar"></div></div>
+        <div id="progText" class="small"></div>
+      </div>
+      <div id="expResult" class="result" hidden></div>
+      <p class="muted small">Tip: plug in your charger and set Windows power mode to “Best performance” while exporting.</p>
+    </div>
+  </aside>
+</main>
+
+<script src="lib/mp4box.all.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
