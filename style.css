@@ -74,7 +74,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:14px;padding:14p
 .hint{margin-top:8px;font-size:12px}
 
 .tabs{display:flex;gap:4px;margin-bottom:10px;border-bottom:1px solid var(--line);padding-bottom:8px}
-.tabs button{flex:1;background:transparent;border-color:transparent}
+.tabs button{flex:1;min-width:0;padding:7px 4px;font-size:13px;background:transparent;border-color:transparent}
 .tabs button.active{background:var(--panel2);border-color:var(--line);font-weight:600}
 .tab[hidden]{display:none}
 .row{display:flex;gap:8px;align-items:center;margin-top:10px}
@@ -99,3 +99,10 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:14px;padding:14p
 .result{margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:8px;background:#12141a}
 .result.ok{border-color:#2fbf7166}
 .result.err{border-color:#e5484d88;color:#ffb4b6}
+
+h4{margin:16px 0 4px;font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.clip{border:1px solid var(--line);border-radius:8px;padding:8px;background:#12141a}
+.clip .head{display:flex;gap:6px;align-items:center}
+.clip .head .nm{flex:1}
+.warnline{color:var(--warn)}
+button.recording{background:#b3261e;border-color:#e5484d;color:#fff}

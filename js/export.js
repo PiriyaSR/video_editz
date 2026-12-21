@@ -3,6 +3,7 @@
 // layout) -> VideoEncoder (GPU) -> mp4-muxer -> file on disk. Audio is copied without re-encoding.
 import { Muxer, ArrayBufferTarget, FileSystemWritableFileStreamTarget } from '../lib/mp4-muxer.mjs';
 import { renderFrame } from './render.js';
+import { makeReader, pickAudioCodec, encodeAudioTrack, SR } from './audio.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -101,29 +102,18 @@ function editOffset(trak, timescale) {
   } catch (err) { return 0; }
 }
 
-// Cached range reader: far fewer disk reads than one read per sample.
-function makeReader(file) {
-  let base = -1, buf = null;
-  const WIN = 8 * 1024 * 1024;
-  return async function read(offset, size) {
-    if (!buf || offset < base || offset + size > base + buf.byteLength) {
-      const len = Math.max(WIN, size);
-      base = offset;
-      buf = new Uint8Array(await file.slice(offset, offset + len).arrayBuffer());
-    }
-    return buf.subarray(offset - base, offset - base + size);
-  };
-}
-
 // ---------- the export ----------
 
 export async function exportVideo(opts) {
   const {
     probe, segments, W, H, project, resources,
-    bitrate, maxFps, keepAudio, target, fileHandle, onProgress, signal,
+    bitrate, maxFps, keepAudio, target, fileHandle, onProgress, onStage, signal, audioPlan,
   } = opts;
   const v = probe.video;
-  const a = (keepAudio && probe.audio && probe.audio.isAAC) ? probe.audio : null;
+  const plan = audioPlan || { mode: keepAudio ? 'copy' : 'none' };
+  const a = (plan.mode === 'copy' && probe.audio && probe.audio.isAAC) ? probe.audio : null;
+  let procPick = null;
+  if (plan.mode === 'process') procPick = await pickAudioCodec(plan.nch);
 
   if (!window.VideoDecoder || !window.VideoEncoder) throw new Error('This browser has no WebCodecs. Please use Chrome or Edge.');
 
@@ -164,7 +154,8 @@ export async function exportVideo(opts) {
   const muxer = new Muxer({
     target: outTarget,
     video: { codec: 'avc', width: W, height: H },
-    audio: a ? { codec: 'aac', numberOfChannels: a.channels, sampleRate: a.sampleRate } : undefined,
+    audio: a ? { codec: 'aac', numberOfChannels: a.channels, sampleRate: a.sampleRate }
+      : procPick ? { codec: procPick.name, numberOfChannels: plan.nch, sampleRate: SR } : undefined,
     fastStart,
     firstTimestampBehavior: 'cross-track-offset',
   });
@@ -296,6 +287,16 @@ export async function exportVideo(opts) {
     if (failure) throw failure;
     await encoder.flush();
     if (failure) throw failure;
+    if (procPick) {
+      onStage && onStage('Processing the sound…');
+      await encodeAudioTrack({
+        muxer, pick: procPick, nch: plan.nch, signal,
+        pipeline: {
+          probe, segments, total, settings: plan.settings, overlays: plan.overlays,
+          onProgress: (d, t) => onProgress && onProgress({ done: d, total: t, elapsed: (performance.now() - t0) / 1000, stage: 'sound' }),
+        },
+      });
+    }
     muxer.finalize();
     if (writable) await writable.close();
   } catch (e) {
@@ -311,7 +312,8 @@ export async function exportVideo(opts) {
   const result = {
     seconds: elapsed, videoSeconds: total, speed: total / Math.max(0.001, elapsed),
     frames: framesOut, hardware: encCfg.hardwareAcceleration, codec: encCfg.codec,
-    audioKept: !!a,
+    audioKept: !!a || !!procPick, audioCodec: procPick ? procPick.name : (a ? 'aac' : null),
+    audioWanted: plan.mode !== 'none',
   };
   if (target !== 'file') result.blob = new Blob([outTarget.buffer], { type: 'video/mp4' });
   else result.bytes = null;

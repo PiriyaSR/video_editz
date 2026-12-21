@@ -67,6 +67,7 @@
       <button data-tab="format" class="active">Format</button>
       <button data-tab="wm">Watermark</button>
       <button data-tab="cap">Captions</button>
+      <button data-tab="aud">Audio</button>
       <button data-tab="exp">Export</button>
     </nav>
 
@@ -184,6 +185,38 @@
       <div id="cueList" class="cuelist"></div>
     </div>
 
+
+    <!-- AUDIO -->
+    <div class="tab" id="tab-aud" hidden>
+      <h4>The video’s own sound</h4>
+      <label>Volume <input type="range" id="audOrigVol" min="0" max="1" step="0.01" value="1"></label>
+      <label class="check"><input type="checkbox" id="audMute"> Mute the video’s own sound</label>
+
+      <h4>Clean the voice</h4>
+      <label class="check"><input type="checkbox" id="audClean"> Remove background noise (fan, hum, room noise)</label>
+      <label>Strength
+        <select id="audStrength">
+          <option value="strong">Strong (cleanest)</option>
+          <option value="gentle">Gentle (keeps a little room sound)</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="audLevel"> Even out the volume (quiet parts louder, loud parts controlled)</label>
+      <div class="row wrap"><button id="audListen">▶ Listen: 15 s from here, cleaned</button></div>
+      <p class="muted small" id="audListenMsg">Cleaning happens when you export. This button lets you hear it first.</p>
+
+      <h4>Other voices and music</h4>
+      <p class="muted small">Add a voice or music at any moment of the video. Move the video to the spot first, then add it.</p>
+      <div class="row wrap">
+        <button id="audAddFile">+ Add an audio file</button>
+        <button id="audRec">● Record a voice-over</button>
+      </div>
+      <label class="check"><input type="checkbox" id="audRecMute" checked> Mute the video’s sound while I record (use headphones)</label>
+      <input type="file" id="audFile" accept="audio/*,.mp3,.m4a,.wav,.ogg,.opus,.aac,.webm,.mp4" hidden>
+      <p class="muted small" id="audEmpty">Nothing added yet.</p>
+      <div id="audList" class="cuelist"></div>
+      <p class="muted small">Added audio is stored inside this browser. Use “Save copy” on a clip to keep a file of it on your computer.</p>
+    </div>
+
     <!-- EXPORT -->
     <div class="tab" id="tab-exp" hidden>
       <div id="expInfo" class="muted small"></div>
@@ -202,13 +235,24 @@
           <option value="15">Max 15 (slides / lectures, fastest)</option>
         </select>
       </label>
-      <label class="check"><input type="checkbox" id="expAudio" checked> Keep the sound</label>
+      <label class="check"><input type="checkbox" id="expAudio" checked> Include the sound</label>
       <label class="check"><input type="checkbox" id="expDisk" checked> Save straight to disk (best for long videos)</label>
       <div class="row wrap">
         <button id="btnExport" class="primary big">Export MP4</button>
         <button id="btnBench" title="Exports the first 20 seconds in memory and tells you how fast this computer is. Nothing is saved.">Test speed (20 s)</button>
         <button id="btnCancel" class="danger" hidden>Cancel</button>
       </div>
+      <details>
+        <summary>Save only the sound (no picture)</summary>
+        <label>File type
+          <select id="expAudioFmt">
+            <option value="m4a">M4A (small, plays everywhere)</option>
+            <option value="wav">WAV (large, no quality loss)</option>
+          </select>
+        </label>
+        <p class="muted small">Uses your Audio tab settings: noise removal, volume, and the voices you added. Only the part of the video you kept is saved.</p>
+        <div class="row wrap"><button id="btnAudioOnly">Save the sound</button></div>
+      </details>
       <div id="progWrap" hidden>
         <div class="bar"><div id="progBar"></div></div>
         <div id="progText" class="small"></div>

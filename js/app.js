@@ -2,6 +2,8 @@ import { PRESETS, FONTS, outputSize, renderFrame } from './render.js';
 import { keepSegments, keptDuration, nextKeepStart } from './timeline.js';
 import { cuesFromText, fmtTime, parseTime, toSRT, parseSRT } from './captions.js';
 import { probeMP4, exportVideo } from './export.js';
+import { createAudioUI, wetFor } from './audioui.js';
+import { prepareOverlays, audioChannels, exportAudioOnly, pickAudioCodec, SR } from './audio.js';
 
 const $ = id => document.getElementById(id);
 const vid = $('vid'), canvas = $('preview'), ctx = canvas.getContext('2d');
@@ -48,12 +50,14 @@ function defaultProject(duration) {
       enabled: true, script: '', cues: [],
       style: { size: 5.2, pos: 'bottom', margin: 6, color: '#ffffff', bgOpacity: 0.55, font: 'Nirmala UI', bold: true, outline: false },
     },
+    audio: { origVol: 1, mute: false, clean: false, strength: 'strong', level: false, clips: [] },
     export: { quality: 'standard', maxFps: '0', audio: true, disk: true },
   };
 }
 function mergeDefaults(def, saved) {
   if (saved === undefined || saved === null) return def;
-  if (Array.isArray(def) || typeof def !== 'object') return saved;
+  const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+  if (!plain(def) || !plain(saved)) return saved;
   const out = { ...def };
   for (const k of Object.keys(saved)) out[k] = (k in def) ? mergeDefaults(def[k], saved[k]) : saved[k];
   return out;
@@ -68,6 +72,7 @@ const state = {
 window.__ve = state; // handy for debugging
 const P = () => state.project;
 const resources = { wm: null, wmImage: null };
+const audioUI = createAudioUI({ $, P, vid, state, changed });
 
 // ------------------------------------------------------------------ persistence
 
@@ -82,16 +87,22 @@ function flashSaved() {
   clearTimeout(flashSaved.t);
   flashSaved.t = setTimeout(() => (s.textContent = ''), 1500);
 }
+function saveNow() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  const k = projKey();
+  if (!k) return;
+  try { localStorage.setItem(k, JSON.stringify(state.project)); flashSaved(); }
+  catch (e) { $('saved').textContent = 'Not saved (storage full)'; }
+}
 function changed(redraw = true) {
   if (redraw) state.dirty = true;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    const k = projKey();
-    if (!k) return;
-    try { localStorage.setItem(k, JSON.stringify(state.project)); flashSaved(); }
-    catch (e) { $('saved').textContent = 'Not saved (storage full)'; }
-  }, 400);
+  saveTimer = setTimeout(saveNow, 400);
 }
+// never lose the last change: save at once when the page is closed, hidden or switched away from
+window.addEventListener('pagehide', () => { if (saveTimer) saveNow(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && saveTimer) saveNow(); });
 
 // ------------------------------------------------------------------ helpers
 
@@ -234,6 +245,7 @@ function enforcePlayback() {
 
 function loop() {
   if (state.file && !vid.paused) { enforcePlayback(); state.dirty = true; }
+  audioUI.tick();
   if (state.dirty) { state.dirty = false; draw(); }
   requestAnimationFrame(loop);
 }
@@ -655,6 +667,7 @@ function bindExport() {
   $('expDisk').onchange = ev => { e().disk = ev.target.checked; changed(false); };
   $('btnExport').onclick = () => runExport(false);
   $('btnBench').onclick = () => runExport(true);
+  $('btnAudioOnly').onclick = runAudioOnly;
   $('btnCancel').onclick = () => { if (state.abort) state.abort.abort(); };
 }
 function limitSegments(segs, seconds) {
@@ -674,6 +687,80 @@ function showResult(kind, html) {
   r.textContent = html;
 }
 const dur2 = s => (s >= 90 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`);
+
+// Decide how the sound is handled: copied untouched (fast), or processed (noise removal, mixing…).
+async function buildAudioPlan(segs, force = false) {
+  const probe = state.probe, au = P().audio;
+  if (!force && !P().export.audio) return { mode: 'none' };
+  const inputs = audioUI.getOverlayInputs(segs);
+  const wet = wetFor(au);
+  const a = probe.audio;
+  const untouched = !au.clean && !au.level && !au.mute && au.origVol >= 0.999 && inputs.length === 0;
+  const nch = audioChannels(probe, inputs.some(i => i.buffer.numberOfChannels > 1));
+  const base = { nch, settings: { clean: au.clean, wet, level: au.level, origGain: au.mute ? 0 : au.origVol }, overlays: [] };
+  if (untouched) {
+    if (!a) return { mode: 'none' };
+    if (a.isAAC) return { mode: 'copy', ...base };
+  }
+  if (a) {
+    const ok = window.AudioDecoder
+      ? await AudioDecoder.isConfigSupported({ codec: a.codec, sampleRate: a.sampleRate, numberOfChannels: a.channels, description: a.asc || undefined }).then(r => r.supported).catch(() => false)
+      : false;
+    if (!ok) return { mode: 'none', note: 'The sound of this video uses a format this browser cannot read.' };
+  }
+  base.overlays = await prepareOverlays(inputs, nch, wet, Math.round(keptDuration(segs) * SR));
+  return { mode: 'process', ...base };
+}
+
+async function runAudioOnly() {
+  if (state.exporting) return;
+  if (!state.file) { showResult('err', 'Open a video first.'); return; }
+  if (!state.probe || !state.probe.ok) { showResult('err', 'Saving the sound needs an MP4 or MOV file. ' + (state.probe ? state.probe.reason : 'Still reading the file…')); return; }
+  const segs = state.segs;
+  if (!segs.length) { showResult('err', 'Nothing to save: the kept part of the video is empty.'); return; }
+  if (state.sync.on) stopSync();
+  vid.pause();
+  let plan;
+  try { plan = await buildAudioPlan(segs, true); } catch (e) { showResult('err', 'Could not prepare the sound: ' + (e && e.message ? e.message : e)); return; }
+  if (plan.mode === 'none') { showResult('err', 'There is no sound to save. ' + (plan.note || 'This video has no sound track and no voices were added.')); return; }
+  let fmt = $('expAudioFmt').value, note = '';
+  if (fmt === 'm4a' && plan.mode !== 'copy' && !(await pickAudioCodec(plan.nch, false))) {
+    fmt = 'wav';
+    note = ' This browser cannot make AAC sound here, so a WAV file was saved instead.';
+  }
+  const total = keptDuration(segs);
+  const name = fileBase(state.file.name) + '_audio.' + fmt;
+  let handle = null, target = 'memory';
+  if (P().export.disk && window.showSaveFilePicker) {
+    try {
+      handle = await window.showSaveFilePicker({ suggestedName: name, types: [fmt === 'wav' ? { description: 'WAV audio', accept: { 'audio/wav': ['.wav'] } } : { description: 'M4A audio', accept: { 'audio/mp4': ['.m4a'] } }] });
+      target = 'file';
+    } catch (err) { if (err && err.name === 'AbortError') return; }
+  }
+  state.exporting = true;
+  state.abort = new AbortController();
+  setBusy(true);
+  $('expResult').hidden = true;
+  try {
+    const res = await exportAudioOnly({
+      probe: state.probe, segments: segs, total, plan, format: fmt, target, fileHandle: handle, signal: state.abort.signal,
+      onProgress: (d, t) => {
+        $('progBar').style.width = (100 * d / Math.max(0.1, t)).toFixed(1) + '%';
+        $('progText').textContent = `${(100 * d / Math.max(0.1, t)).toFixed(0)}% · ${fmtTime(d, false)} of ${fmtTime(t, false)}`;
+      },
+    });
+    if (target === 'memory') download(res.blob, fileBase(state.file.name) + '_audio.' + res.kind);
+    showResult('ok', `Saved the sound (${res.kind.toUpperCase()}) in ${dur2(res.seconds)}. ` + (target === 'file' ? 'Saved where you chose.' : 'Your browser downloaded the file.') + note + (res.note ? ' ' + res.note : ''));
+  } catch (err) {
+    if (err && err.name === 'AbortError') showResult('err', 'Cancelled.');
+    else showResult('err', 'Could not save the sound: ' + (err && err.message ? err.message : err));
+    console.error(err);
+  } finally {
+    state.exporting = false;
+    state.abort = null;
+    setBusy(false);
+  }
+}
 
 async function runExport(bench) {
   if (state.exporting) return;
@@ -707,6 +794,9 @@ async function runExport(bench) {
     if (estMB > 1500 && !confirm(`This export will be about ${(estMB / 1024).toFixed(1)} GB and will be built in memory. Tick “Save straight to disk” for long videos. Continue anyway?`)) return;
   }
 
+  let audioPlan;
+  try { audioPlan = await buildAudioPlan(segs); } catch (e) { showResult('err', 'Could not prepare the sound: ' + (e && e.message ? e.message : e)); return; }
+
   state.exporting = true;
   state.abort = new AbortController();
   setBusy(true);
@@ -718,9 +808,11 @@ async function runExport(bench) {
     const res = await exportVideo({
       probe: state.probe, segments: segs, W, H, project: P(), resources,
       bitrate, maxFps: Number(P().export.maxFps) || 0, keepAudio: P().export.audio,
-      target, fileHandle: handle, signal: state.abort.signal,
-      onProgress: ({ done, total: tt, elapsed }) => {
+      target, fileHandle: handle, signal: state.abort.signal, audioPlan,
+      onStage: msg => { $('progText').textContent = msg; $('progBar').style.width = '0%'; },
+      onProgress: ({ done, total: tt, elapsed, stage }) => {
         const frac = tt ? done / tt : 0;
+        if (stage === 'sound') { $('progBar').style.width = (frac * 100).toFixed(1) + '%'; $('progText').textContent = `Processing the sound… ${(frac * 100).toFixed(0)}%`; return; }
         $('progBar').style.width = (frac * 100).toFixed(1) + '%';
         const speed = done / Math.max(0.5, elapsed);
         const eta = speed > 0 ? (tt - done) / speed : 0;
@@ -736,7 +828,9 @@ async function runExport(bench) {
       if (target === 'memory') download(res.blob, name);
       showResult('ok', `Done in ${dur2(res.seconds)} (${speed}× real-time, ${hw} encoder). ` +
         (target === 'file' ? 'Saved where you chose.' : 'Your browser downloaded the file: ' + name) +
-        (res.audioKept ? '' : ' (No sound in this export.)'));
+        (res.audioKept
+          ? (res.audioCodec === 'opus' ? ' (The sound was saved as Opus because this browser cannot make AAC here. Some older players may not play it.)' : '')
+          : (audioPlan.note ? ' (No sound: ' + audioPlan.note + ')' : ' (No sound in this export.)')));
     }
   } catch (err) {
     if (err && err.name === 'AbortError') showResult('err', 'Export cancelled.');
@@ -797,6 +891,7 @@ function applyProjectToUI() {
   updateFormatUI();
   refreshWmSelect();
   updateCaptionUI();
+  audioUI.refresh();
   $('expQuality').value = P().export.quality;
   $('expFps').value = String(P().export.maxFps);
   $('expAudio').checked = P().export.audio;

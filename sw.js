@@ -1,9 +1,9 @@
 // Offline support: keeps a copy of the app on your computer so it opens without internet.
-const CACHE = 'lecture-editor-v1';
+const CACHE = 'lecture-editor-v2';
 const ASSETS = [
   './', 'index.html', 'style.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
-  'js/app.js', 'js/render.js', 'js/export.js', 'js/captions.js', 'js/timeline.js',
-  'lib/mp4box.all.min.js', 'lib/mp4-muxer.mjs',
+  'js/app.js', 'js/render.js', 'js/export.js', 'js/captions.js', 'js/timeline.js', 'js/audio.js', 'js/audioui.js',
+  'lib/mp4box.all.min.js', 'lib/mp4-muxer.mjs', 'lib/rnnoise-sync.js',
 ];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
