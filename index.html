@@ -240,6 +240,7 @@
         <label>Seconds each <input id="ssSecs" type="number" min="1" max="120" step="0.5" value="5" style="width:70px"></label>
         <label>Show <select id="ssFit"><option value="fit">whole picture</option><option value="fill">fill the frame (crop)</option></select></label>
         <label>Slow zoom <select id="ssZoom"><option value="none">none</option><option value="in">zoom in</option><option value="out">zoom out</option></select></label>
+        <label>Fade each slide <select id="ssFade"><option value="0">none</option><option value="0.5">0.5 s in and out</option><option value="1">1 s in and out</option></select></label>
       </div>
       <div class="row wrap"><button id="ssAdd" class="primary">＋ Add pictures here…</button></div>
       <input type="file" id="ssInput" accept="image/*" multiple hidden>
@@ -267,7 +268,11 @@
         <div class="row wrap" id="cdPicRow">
           <button id="cdPic">Choose picture…</button><span id="cdPicName" class="muted small"></span>
           <label>Show <select id="cdFit"><option value="fit">whole picture</option><option value="fill">fill the frame</option></select></label>
-          <label>Slow zoom <select id="cdZoom"><option value="none">none</option><option value="in">zoom in</option><option value="out">zoom out</option></select></label>
+          <label>Slow zoom (picture and text) <select id="cdZoom"><option value="none">none</option><option value="in">zoom in</option><option value="out">zoom out</option></select></label>
+        </div>
+        <div class="row wrap">
+          <label>Fade in from black <select id="cdFi"><option value="0">none</option><option value="0.5">0.5 s</option><option value="1">1 s</option><option value="2">2 s</option></select></label>
+          <label>Fade out to black <select id="cdFo"><option value="0">none</option><option value="0.5">0.5 s</option><option value="1">1 s</option><option value="2">2 s</option></select></label>
         </div>
         <input type="file" id="cdPicInput" accept="image/*" hidden>
         <div class="row wrap"><label>Length (seconds) <input id="cdDur" type="number" min="0.5" max="600" step="0.5" style="width:72px"></label><span id="cdDurNote" class="muted small"></span></div>

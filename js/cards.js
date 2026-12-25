@@ -5,7 +5,7 @@ import { FONTS, wrapText, setFont } from './render.js';
 
 export const newCard = (over = {}) => ({
   text: 'Your title', font: 'Nirmala UI', size: 8, color: '#ffffff', bold: true, outline: false, shadow: true,
-  pos: 'middle', box: 0, zoom: 'none', dur: 3,
+  pos: 'middle', box: 0, zoom: 'none', fadeIn: 0, fadeOut: 0, dur: 3,
   bg: { kind: 'solid', color: '#1e3a8a', color2: '#0f172a', imgId: null, imgName: '', fit: 'fit' },
   ...over,
   ...(over.bg ? { bg: { kind: 'solid', color: '#1e3a8a', color2: '#0f172a', imgId: null, imgName: '', fit: 'fit', ...over.bg } } : {}),
@@ -51,7 +51,11 @@ export function drawCard(ctx, W, H, card, p, images) {
     ctx.fillStyle = bg.color || '#1e3a8a'; ctx.fillRect(0, 0, W, H);
   }
   const text = String(card.text || '');
+  const pp = Math.max(0, Math.min(1, p || 0));
+  const tz = card.zoom === 'in' ? 1 + 0.18 * pp : card.zoom === 'out' ? 1.18 - 0.18 * pp : 1; // the text zooms too
   if (text.trim()) {
+    ctx.save();
+    ctx.translate(W / 2, H / 2); ctx.scale(tz, tz); ctx.translate(-W / 2, -H / 2);
     const px = (card.size / 100) * Math.min(W, H);
     setFont(ctx, px, FONTS[card.font] || FONTS['Nirmala UI'], card.bold);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -71,6 +75,13 @@ export function drawCard(ctx, W, H, card, p, images) {
       ctx.fillText(ln, W / 2, y);
       ctx.shadowColor = 'transparent';
     });
+    ctx.restore();
   }
+  // fade in from black / fade out to black (seconds)
+  const dur = Math.max(0.001, card.dur || 1), t = pp * dur;
+  let a = 1;
+  if (card.fadeIn > 0) a = Math.min(a, t / card.fadeIn);
+  if (card.fadeOut > 0) a = Math.min(a, (dur - t) / card.fadeOut);
+  if (a < 1) { ctx.fillStyle = `rgba(0,0,0,${1 - Math.max(0, a)})`; ctx.fillRect(0, 0, W, H); }
   ctx.restore();
 }

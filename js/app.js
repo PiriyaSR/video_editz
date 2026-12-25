@@ -454,6 +454,7 @@ function refreshCardEditor() {
   $('cdPicRow').hidden = bg.kind !== 'image';
   $('cdPicName').textContent = bg.imgName || 'no picture chosen';
   $('cdFit').value = bg.fit || 'fit'; $('cdZoom').value = k.zoom || 'none';
+  $('cdFi').value = String(k.fadeIn || 0); $('cdFo').value = String(k.fadeOut || 0);
   const whole = sameGrp(c).length === 1 && c.in === 0 && Math.abs(c.out - k.dur) < 0.001;
   $('cdDur').value = (c.out - c.in).toFixed(1); $('cdDur').disabled = !whole;
   $('cdDurNote').textContent = whole ? '' : 'This card was split: change its length with Trim or Remove.';
@@ -491,7 +492,7 @@ function bindCards() {
     const secs = Math.max(1, Number($('ssSecs').value) || 5);
     const imgs = await pickImages(files);
     if (!imgs.length) return;
-    const list = imgs.map(im => newCardClip(newCard({ text: '', box: 0.45, zoom: $('ssZoom').value, bg: { kind: 'image', imgId: im.id, imgName: im.name, fit: $('ssFit').value } }), secs));
+    const list = imgs.map(im => newCardClip(newCard({ text: '', box: 0.45, zoom: $('ssZoom').value, fadeIn: Number($('ssFade').value), fadeOut: Number($('ssFade').value), bg: { kind: 'image', imgId: im.id, imgName: im.name, fit: $('ssFit').value } }), secs));
     const r = K.insertMany(P().clips, player.currentTime, list);
     commit(r.clips, { seek: K.layout(r.clips)[r.at].start, label: `Added ${list.length} picture${list.length > 1 ? 's' : ''}` });
     setChip(`Added ${list.length} picture${list.length > 1 ? 's' : ''} (${secs} s each)`, 'ok');
@@ -510,6 +511,8 @@ function bindCards() {
   on('cdC2', 'oninput', e => setCard({}, { color2: e.target.value }));
   on('cdFit', 'onchange', e => setCard({}, { fit: e.target.value }));
   on('cdZoom', 'onchange', e => setCard({ zoom: e.target.value }));
+  on('cdFi', 'onchange', e => setCard({ fadeIn: Number(e.target.value) }));
+  on('cdFo', 'onchange', e => setCard({ fadeOut: Number(e.target.value) }));
   $('cdPic').onclick = () => $('cdPicInput').click();
   $('cdPicInput').onchange = async e => {
     const f = e.target.files[0]; e.target.value = '';
