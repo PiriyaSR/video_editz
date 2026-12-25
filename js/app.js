@@ -6,6 +6,8 @@ import { cuesFromText, fmtTime, parseTime, toSRT, parseSRT } from './captions.js
 import { probeMP4, exportVideo } from './export.js';
 import { createAudioUI, wetFor } from './audioui.js';
 import { createPack, histGet, histPut } from './pack.js';
+import { drawCard, newCard } from './cards.js';
+import { images, importImageFile, ensureImage } from './images.js';
 import { prepareOverlays, audioChannels, exportAudioOnly, pickAudioCodec, SR } from './audio.js';
 
 const $ = id => document.getElementById(id);
@@ -72,6 +74,7 @@ const state = {
   project: defaultProject(0), segs: [], library: loadLibrary(),
   wmImage: null, wmImageKey: '', cutStart: null, lastSel: -2,
   hist: { items: [], pos: 0, checks: [] }, // the steps taken, and named checkpoints
+  images, // pictures used by cards: id -> { src, w, h }
   sync: { on: false, i: 0 }, dirty: true, exporting: false, abort: null, dragging: false, lastCue: -2,
 };
 window.__ve = state; // handy for debugging
@@ -80,7 +83,7 @@ const resources = { wm: null, wmImage: null };
 const player = new TimelinePlayer(id => { const x = state.sources.get(id); return x && x.el ? x : undefined; });
 window.__player = player;
 const audioUI = createAudioUI({ $, P, vid: player, state, changed,
-  getSegments: (t0, t1) => K.segmentsBetween(P().clips, t0, t1, c => ({ probe: srcProbe(c.src) })) });
+  getSegments: (t0, t1) => K.segmentsBetween(P().clips, t0, t1, segExtra) });
 
 const pack = createPack({
   state, P, PROJ_PREFIX,
@@ -137,6 +140,10 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && sav
 
 // ------------------------------------------------------------------ helpers
 
+const isCard = c => c && c.kind === 'card';
+const segExtra = c => (isCard(c) ? { kind: 'card', card: c.card } : { probe: srcProbe(c.src) });
+// the first real video in the timeline (or the main video): sets the picture size and frame rate
+const refSrcId = () => { const c = P().clips.find(x => !isCard(x)); return c ? c.src : 's0'; };
 const srcProbe = id => { const x = state.sources.get(id); return x ? x.probe : undefined; };
 const srcName = id => { const x = state.sources.get(id); if (x) return x.name; const m = P().sources.find(q => q.id === id); return m ? m.name : 'video'; };
 const srcColor = id => Math.max(0, P().sources.findIndex(q => q.id === id)) % 5;
@@ -150,7 +157,8 @@ function recalc() {
   const p = P();
   player.setClips(p.clips);
   state.duration = K.total(p.clips);
-  state.segs = K.segmentsBetween(p.clips, 0, state.duration, c => ({ probe: srcProbe(c.src) }));
+  state.segs = K.segmentsBetween(p.clips, 0, state.duration, segExtra);
+  p.clips.forEach(c => { if (isCard(c) && c.card.bg.kind === 'image' && !images.has(c.card.bg.imgId)) ensureImage(c.card.bg.imgId).then(() => { state.dirty = true; }); });
   $('seek').max = state.duration || 1;
   renderTimeline();
   renderMissing();
@@ -165,7 +173,7 @@ function recalc() {
 }
 
 function dims() {
-  const c0 = P().clips[0], x = c0 && state.sources.get(c0.src);
+  const x = state.sources.get(refSrcId());
   const vw = (x && x.el.videoWidth) || 1920, vh = (x && x.el.videoHeight) || 1080;
   return outputSize(P().format.preset, vw, vh);
 }
@@ -234,7 +242,7 @@ async function loadSource(id, file) {
   });
   return src;
 }
-const firstSrcId = () => (P().clips[0] ? P().clips[0].src : 's0');
+const firstSrcId = () => refSrcId();
 
 function dropAllSources() {
   for (const x of state.sources.values()) { try { x.el.pause(); } catch (e) { /* ignore */ } x.el.remove(); URL.revokeObjectURL(x.url); }
@@ -255,7 +263,7 @@ function migrateOld(p, saved, duration) {
 function clipsValid(p, duration) {
   if (!Array.isArray(p.clips) || !p.clips.length || !Array.isArray(p.sources)) return false;
   const ids = new Set(p.sources.map(x => x.id));
-  return p.clips.every(c => c && ids.has(c.src) && c.out > c.in && c.in >= 0 &&
+  return p.clips.every(c => c && (c.kind === 'card' ? c.card && c.card.bg : ids.has(c.src)) && c.out > c.in && c.in >= 0 &&
     (c.src !== 's0' || c.out <= duration + 0.5));
 }
 
@@ -376,11 +384,19 @@ function drawGuides(W, H) {
   ctx.restore();
 }
 
+const cardCv = document.createElement('canvas'), cardCtx = cardCv.getContext('2d');
 function draw() {
   const W = canvas.width, H = canvas.height;
   const t = state.file ? player.currentTime : 0;
-  const fr = state.file ? player.frame() : null;
-  renderFrame(ctx, W, H, fr ? fr.el : null, fr ? fr.w : 16, fr ? fr.h : 9, 0, P(), resources, t);
+  const cur = state.file ? player.clips[player.idx] : null;
+  if (isCard(cur)) {
+    if (cardCv.width !== W || cardCv.height !== H) { cardCv.width = W; cardCv.height = H; }
+    drawCard(cardCtx, W, H, cur.card, (cur.in + Math.max(0, t - player.starts[player.idx])) / Math.max(0.001, cur.card.dur || (cur.out - cur.in)), images);
+    renderFrame(ctx, W, H, cardCv, W, H, 0, P(), resources, t);
+  } else {
+    const fr = state.file ? player.frame() : null;
+    renderFrame(ctx, W, H, fr ? fr.el : null, fr ? fr.w : 16, fr ? fr.h : 9, 0, P(), resources, t);
+  }
   if (P().format.guides) drawGuides(W, H);
   updateTransport(t);
 }
@@ -393,6 +409,7 @@ function updateTransport(t) {
   const sel = state.file ? curIdx() : -1;
   if (sel !== state.lastSel) {
     state.lastSel = sel;
+    refreshCardEditor();
     document.querySelectorAll('#tl .clipblk').forEach((el, i) => el.classList.toggle('sel', i === sel));
   }
   const idx = P().captions.cues.findIndex(c => t >= c.start && t < c.end);
@@ -417,6 +434,96 @@ function seekTo(t) {
   if (!state.file) return;
   player.seek(clamp(t, 0, state.duration));
   state.dirty = true;
+}
+
+// ------------------------------------------------------------------ cards (title cards & picture slides)
+
+const newCardClip = (card, dur) => ({ id: K.uid(), grp: K.uid(), kind: 'card', src: 'card', in: 0, out: dur, card: { ...card, dur } });
+const curClip = () => (state.file ? P().clips[curIdx()] : null);
+const sameGrp = c => P().clips.filter(x => x.grp === c.grp);
+
+function refreshCardEditor() {
+  const c = curClip(), on = isCard(c);
+  $('cdEd').hidden = !on; $('cdNone').hidden = on;
+  if (!on) return;
+  const k = c.card, bg = k.bg;
+  $('cdText').value = k.text; $('cdFont').value = k.font; $('cdSize').value = k.size; $('cdPos').value = k.pos;
+  $('cdColor').value = k.color; $('cdBold').checked = !!k.bold; $('cdOutline').checked = !!k.outline; $('cdBox').value = k.box || 0;
+  $('cdBg').value = bg.kind; $('cdC1').value = bg.color; $('cdC2').value = bg.color2;
+  $('cdC2Row').hidden = bg.kind !== 'gradient'; $('cdC1').parentElement.hidden = bg.kind === 'image';
+  $('cdPicRow').hidden = bg.kind !== 'image';
+  $('cdPicName').textContent = bg.imgName || 'no picture chosen';
+  $('cdFit').value = bg.fit || 'fit'; $('cdZoom').value = k.zoom || 'none';
+  const whole = sameGrp(c).length === 1 && c.in === 0 && Math.abs(c.out - k.dur) < 0.001;
+  $('cdDur').value = (c.out - c.in).toFixed(1); $('cdDur').disabled = !whole;
+  $('cdDurNote').textContent = whole ? '' : 'This card was split: change its length with Trim or Remove.';
+}
+// change a field of the card under the playhead (all pieces of a split card stay alike)
+function setCard(patch, bgPatch) {
+  const c = curClip();
+  if (!isCard(c)) return;
+  for (const x of sameGrp(c)) { Object.assign(x.card, patch); if (bgPatch) Object.assign(x.card.bg, bgPatch); }
+  renderTimeline(); refreshCardEditor();
+  state.dirty = true; changed();
+}
+async function pickImages(files) {
+  const out = [];
+  for (let i = 0; i < files.length; i++) {
+    setChip(`Adding picture ${i + 1} of ${files.length}…`, '');
+    try { out.push({ ...(await importImageFile(files[i])) }); }
+    catch (e) { alert(e.message); }
+  }
+  return out;
+}
+function bindCards() {
+  Object.keys(FONTS).forEach(f => $('cdFont').add(new Option(f, f)));
+  $('cardAdd').onclick = () => {
+    if (!state.file) { note('Open a video first.'); return; }
+    const T = player.currentTime, clip = newCardClip(newCard(), 3);
+    const r = K.insertAt(P().clips, T, clip);
+    commit(r.clips, { seek: K.layout(r.clips)[r.at].start, label: 'Added title card' });
+    setChip('Title card added. Change it below, or in the card box.', 'ok');
+  };
+  $('ssAdd').onclick = () => { if (state.file) $('ssInput').click(); else note('Open a video first.'); };
+  $('ssInput').onchange = async e => {
+    const files = [...e.target.files]; e.target.value = '';
+    if (!files.length) return;
+    const secs = Math.max(1, Number($('ssSecs').value) || 5);
+    const imgs = await pickImages(files);
+    if (!imgs.length) return;
+    const list = imgs.map(im => newCardClip(newCard({ text: '', box: 0.45, zoom: $('ssZoom').value, bg: { kind: 'image', imgId: im.id, imgName: im.name, fit: $('ssFit').value } }), secs));
+    const r = K.insertMany(P().clips, player.currentTime, list);
+    commit(r.clips, { seek: K.layout(r.clips)[r.at].start, label: `Added ${list.length} picture${list.length > 1 ? 's' : ''}` });
+    setChip(`Added ${list.length} picture${list.length > 1 ? 's' : ''} (${secs} s each)`, 'ok');
+  };
+  const on = (id, ev, fn) => { $(id)[ev] = fn; };
+  on('cdText', 'oninput', e => setCard({ text: e.target.value }));
+  on('cdFont', 'onchange', e => setCard({ font: e.target.value }));
+  on('cdSize', 'oninput', e => setCard({ size: clamp(Number(e.target.value) || 8, 1, 30) }));
+  on('cdPos', 'onchange', e => setCard({ pos: e.target.value }));
+  on('cdColor', 'oninput', e => setCard({ color: e.target.value }));
+  on('cdBold', 'onchange', e => setCard({ bold: e.target.checked }));
+  on('cdOutline', 'onchange', e => setCard({ outline: e.target.checked }));
+  on('cdBox', 'oninput', e => setCard({ box: Number(e.target.value) }));
+  on('cdBg', 'onchange', e => setCard({}, { kind: e.target.value }));
+  on('cdC1', 'oninput', e => setCard({}, { color: e.target.value }));
+  on('cdC2', 'oninput', e => setCard({}, { color2: e.target.value }));
+  on('cdFit', 'onchange', e => setCard({}, { fit: e.target.value }));
+  on('cdZoom', 'onchange', e => setCard({ zoom: e.target.value }));
+  $('cdPic').onclick = () => $('cdPicInput').click();
+  $('cdPicInput').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    const [im] = await pickImages([f]);
+    if (im) setCard({}, { kind: 'image', imgId: im.id, imgName: im.name });
+  };
+  $('cdDur').onchange = e => {
+    const c = curClip();
+    if (!isCard(c)) return;
+    const d = clamp(Number(e.target.value) || 3, 0.5, 600);
+    if (sameGrp(c).length !== 1 || c.in !== 0) return;
+    commit(P().clips.map(x => (x.id === c.id ? { ...x, out: d, card: { ...x.card, dur: d } } : x)), { label: `Changed card length to ${d} s`, seek: player.currentTime });
+  };
 }
 
 // ------------------------------------------------------------------ timeline editing
@@ -553,12 +660,13 @@ function renderTimeline() {
   if (!d || !state.file) return;
   K.layout(P().clips).forEach(c => {
     const el = document.createElement('div');
-    const miss = !state.sources.has(c.src);
-    el.className = `clipblk c${srcColor(c.src)}${miss ? ' miss' : ''}`;
+    const card = isCard(c), miss = !card && !state.sources.has(c.src);
+    el.className = `clipblk ${card ? 'cc' : 'c' + srcColor(c.src)}${miss ? ' miss' : ''}`;
     el.style.left = (c.start / d * 100) + '%';
     el.style.width = (c.length / d * 100) + '%';
-    el.textContent = `${srcName(c.src)} · ${fmtTime(c.length, false)}`;
-    el.title = `${srcName(c.src)}: ${fmtTime(c.in, false)} → ${fmtTime(c.out, false)} of the original`;
+    const nm = card ? (String(c.card.text || '').split('\n')[0].slice(0, 22) || c.card.bg.imgName || 'Card') : srcName(c.src);
+    el.textContent = `${card ? '▣ ' : ''}${nm} · ${fmtTime(c.length, false)}`;
+    el.title = card ? 'Title card / picture' : `${srcName(c.src)}: ${fmtTime(c.in, false)} → ${fmtTime(c.out, false)} of the original`;
     tl.appendChild(el);
   });
   if (state.cutStart !== null) {
@@ -964,7 +1072,7 @@ function syncUndo() {
 const BPP = { small: 1.0, standard: 1.9, high: 3.6 }; // bits per pixel per second
 
 function currentOutSize() {
-  const p0 = srcProbe(firstSrcId());
+  const p0 = srcProbe(refSrcId());
   const pr = p0 && p0.ok ? p0.video : null;
   if (pr) return outputSize(P().format.preset, pr.dispW, pr.dispH);
   return dims();
@@ -1020,10 +1128,11 @@ async function buildAudioPlan(segs, force = false) {
   if (!force && !P().export.audio) return { mode: 'none' };
   const inputs = audioUI.getOverlayInputs(segs);
   const wet = wetFor(au);
-  const probes = [...new Set(segs.map(x => x.probe))];
+  const probes = [...new Set(segs.filter(x => x.kind !== 'card').map(x => x.probe))];
+  const hasCard = segs.some(x => x.kind === 'card');
   const auds = probes.map(p => p.audio).filter(Boolean);
   const anyAudio = auds.length > 0;
-  const sameAAC = probes.every(p => p.audio && p.audio.isAAC) && new Set(probes.map(p => audSig(p.audio))).size === 1;
+  const sameAAC = !hasCard && probes.every(p => p.audio && p.audio.isAAC) && new Set(probes.map(p => audSig(p.audio))).size === 1;
   const untouched = !au.clean && !au.level && !au.mute && au.origVol >= 0.999 && inputs.length === 0;
   const nch = audioChannels(segs, inputs.some(i => i.buffer.numberOfChannels > 1));
   const base = { nch, settings: { clean: au.clean, wet, level: au.level, origGain: au.mute ? 0 : au.origVol }, overlays: [] };
@@ -1046,11 +1155,14 @@ function exportProblem(needVideo) {
   if (miss.length) return `These videos are not open yet: ${miss.map(m => '“' + m.name + '”').join(', ')}. Use “Open it again” under the timeline.`;
   if (!state.segs.length) return 'Nothing to export: the timeline is empty.';
   for (const sg of state.segs) {
+    if (sg.kind === 'card') continue;
     if (!sg.probe) return 'Still reading the video files… try again in a moment.';
     if (!sg.probe.ok) return `Export needs MP4 or MOV files (H.264 video). “${srcName(sg.src)}”: ${sg.probe.reason}`;
   }
+  if (!refProbe(state.segs)) return 'Export needs at least the main video to be readable (MP4 or MOV).';
   return '';
 }
+const refProbe = segs => { const g = segs.find(x => x.kind !== 'card' && x.probe && x.probe.ok); return g ? g.probe : (srcProbe('s0') && srcProbe('s0').ok ? srcProbe('s0') : null); };
 
 async function runAudioOnly() {
   if (state.exporting) return;
@@ -1082,7 +1194,7 @@ async function runAudioOnly() {
   $('expResult').hidden = true;
   try {
     const res = await exportAudioOnly({
-      probe: segs[0].probe, segments: segs, total, plan, format: fmt, target, fileHandle: handle, signal: state.abort.signal,
+      probe: refProbe(segs), segments: segs, total, plan, format: fmt, target, fileHandle: handle, signal: state.abort.signal,
       onProgress: (d, t) => {
         $('progBar').style.width = (100 * d / Math.max(0.1, t)).toFixed(1) + '%';
         $('progText').textContent = `${(100 * d / Math.max(0.1, t)).toFixed(0)}% · ${fmtTime(d, false)} of ${fmtTime(t, false)}`;
@@ -1141,7 +1253,7 @@ async function runExport(bench) {
 
   try {
     const res = await exportVideo({
-      probe: segs[0].probe, segments: segs, W, H, project: P(), resources,
+      probe: refProbe(segs), cardImages: images, segments: segs, W, H, project: P(), resources,
       bitrate, maxFps: Number(P().export.maxFps) || 0, keepAudio: P().export.audio,
       target, fileHandle: handle, signal: state.abort.signal, audioPlan,
       onStage: msg => { $('progText').textContent = msg; $('progBar').style.width = '0%'; },
@@ -1216,7 +1328,7 @@ function isTyping(el) { return el && (el.tagName === 'INPUT' && el.type !== 'ran
 
 function init() {
   initFormat(); initWatermarkUI();
-  bindFormat(); bindWatermark(); bindCaptions(); bindExport(); bindTimeline(); updateUndoButtons();
+  bindFormat(); bindWatermark(); bindCaptions(); bindExport(); bindTimeline(); bindCards(); updateUndoButtons();
   applyProjectToUI();
   recalc();
   layoutCanvas();

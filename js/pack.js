@@ -1,10 +1,21 @@
 // Backups and whole-project packages (.zip), plus the small browser store for the step history.
 import { ZipWriter, memorySink, readZip, zipEntryBlob, zipEntryText } from './zip.js';
 import { getBlob, putBlob } from './audioui.js';
+import { getImageBlob, putImageBlob, extOfBlob } from './images.js';
 
 const APP = 'lecture-video-editor';
-const MIME = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', wav: 'audio/wav', m4a: 'audio/mp4', mp3: 'audio/mpeg', webm: 'audio/webm' };
+const MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', wav: 'audio/wav', m4a: 'audio/mp4', mp3: 'audio/mpeg', webm: 'audio/webm' };
 const mimeOf = name => MIME[(name.split('.').pop() || '').toLowerCase()] || '';
+// pictures used by cards: find their ids in any saved text (projects, history) and fetch them
+const imgIdsIn = text => { const ids = new Set(); for (const m of String(text).matchAll(/imgId\\*"\s*:\s*\\*"([A-Za-z0-9]+)/g)) ids.add(m[1]); return ids; };
+async function collectImages(ids) {
+  const list = [], blobs = [];
+  for (const id of ids) {
+    const b = await getImageBlob(id).catch(() => null);
+    if (b) { list.push({ id, ext: extOfBlob(b), file: `images/${id}.${extOfBlob(b)}` }); blobs.push(b); }
+  }
+  return { list, blobs };
+}
 const safe = n => n.replace(/[\\/:*?"<>|]/g, '_');
 
 // ---- the step history is kept per video, in this browser (IndexedDB) ----
@@ -70,17 +81,21 @@ export function createPack(api) {
           ((p.audio && p.audio.clips) || []).forEach(c => audioMeta.set(c.id, c.ext || 'webm'));
         } catch (e) { /* skip a damaged entry */ }
       }
+      const imgIds = new Set();
+      Object.values(projects).forEach(p => imgIdsIn(JSON.stringify(p)).forEach(i => imgIds.add(i)));
+      const { list: imageList, blobs: imageBlobs } = await collectImages(imgIds);
       const zw = new ZipWriter(picked.sink);
       const audio = [], blobs = [];
       for (const [id, ext] of audioMeta) {
         const b = await getBlob(id).catch(() => null);
         if (b) { audio.push({ id, ext, file: `audio/${id}.${ext}` }); blobs.push(b); }
       }
-      await zw.addText('backup.json', JSON.stringify({ app: APP, kind: 'backup', version: 2, saved: new Date().toISOString(), watermarks: state.library, projects, audio }));
+      await zw.addText('backup.json', JSON.stringify({ app: APP, kind: 'backup', version: 2, saved: new Date().toISOString(), watermarks: state.library, projects, audio, images: imageList }));
       for (let i = 0; i < audio.length; i++) await zw.addBlob(audio[i].file, blobs[i]);
+      for (let i = 0; i < imageList.length; i++) await zw.addBlob(imageList[i].file, imageBlobs[i]);
       await zw.finish();
       if (picked.memory) api.download(picked.sink.blob(), 'video-editor-backup.zip');
-      api.notify(`Backup saved: ${Object.keys(projects).length} project(s), ${state.library.length} watermark(s), ${audio.length} added voice(s).`, 'ok');
+      api.notify(`Backup saved: ${Object.keys(projects).length} project(s), ${state.library.length} watermark(s), ${audio.length} added voice(s), ${imageList.length} picture(s).`, 'ok');
     } catch (e) { picked.abort(); api.notify('Could not save the backup: ' + (e && e.message ? e.message : e), 'warn'); console.error(e); }
   }
 
@@ -97,6 +112,11 @@ export function createPack(api) {
       if (await getBlob(a.id).catch(() => null)) continue;
       await putBlob(a.id, await zipEntryBlob(file, e, mimeOf(a.file)));
       na++;
+    }
+    for (const a of m.images || []) {
+      const e = byName[a.file];
+      if (!e || await getImageBlob(a.id).catch(() => null)) continue;
+      await putImageBlob(a.id, await zipEntryBlob(file, e, mimeOf('x.' + a.ext)));
     }
     return `Backup loaded: ${w} watermark(s), ${np} project(s), ${na} voice(s) added. Project settings come back when you open the same video file again.`;
   }
@@ -138,7 +158,10 @@ export function createPack(api) {
       const b = await getBlob(c.id).catch(() => null);
       if (b) { audio.push({ id: c.id, ext: c.ext || 'webm', file: `audio/${c.id}.${c.ext || 'webm'}` }); ablobs.push(b); }
     }
-    const total = (withVideos ? vids.reduce((a, v) => a + state.sources.get(v.id).file.size, 0) : 0) + ablobs.reduce((a, b) => a + b.size, 0);
+    const histForSave = api.histForSave();
+    const imgIds = imgIdsIn(JSON.stringify(p) + JSON.stringify(histForSave));
+    const { list: imageList, blobs: iblobs } = await collectImages(imgIds);
+    const total = iblobs.reduce((a, b) => a + b.size, 0) + (withVideos ? vids.reduce((a, v) => a + state.sources.get(v.id).file.size, 0) : 0) + ablobs.reduce((a, b) => a + b.size, 0);
     if (picked.memory && total > 1.5 * 1024 ** 3 && !confirm(`This package is about ${(total / 1024 ** 3).toFixed(1)} GB and would be built in memory, which may fail. Continue anyway?`)) { return; }
 
     const manifest = {
@@ -146,7 +169,7 @@ export function createPack(api) {
       main: { name: state.file.name, size: state.file.size, lastModified: state.file.lastModified },
       watermarks: state.library, project: p,
       videos: vids.map(v => ({ id: v.id, name: v.name, size: v.size, lastModified: v.lastModified, file: withVideos ? `videos/${v.id}_${safe(v.name)}` : null })),
-      audio, history: api.histForSave(),
+      audio, images: imageList, history: histForSave,
     };
     cancel = { flag: false };
     api.pkgBusy(true);
@@ -160,6 +183,7 @@ export function createPack(api) {
       const zw = new ZipWriter(picked.sink);
       await zw.addText('project.json', JSON.stringify(manifest));
       for (let i = 0; i < audio.length; i++) await zw.addBlob(audio[i].file, ablobs[i], tick);
+      for (let i = 0; i < imageList.length; i++) await zw.addBlob(imageList[i].file, iblobs[i], tick);
       if (withVideos) for (const v of manifest.videos) await zw.addBlob(v.file, state.sources.get(v.id).file, tick);
       await zw.finish();
       if (picked.memory) api.download(picked.sink.blob(), base + (withVideos ? '_project.zip' : '_edits.zip'));
@@ -192,6 +216,10 @@ export function createPack(api) {
       for (const a of m.audio || []) {
         const e = byName[a.file];
         if (e) await putBlob(a.id, await zipEntryBlob(file, e, mimeOf(a.file)));
+      }
+      for (const a of m.images || []) {
+        const e = byName[a.file];
+        if (e) await putImageBlob(a.id, await zipEntryBlob(file, e, mimeOf('x.' + a.ext)));
       }
       localStorage.setItem(key, JSON.stringify(m.project));
       if (m.history) await histPut(key, m.history);
@@ -236,6 +264,10 @@ export function createPack(api) {
       for (const a of m.audio || []) {
         const e = byName[a.file];
         if (e) await putBlob(a.id, await zipEntryBlob(file, e, mimeOf(a.file)));
+      }
+      for (const a of m.images || []) {
+        const e = byName[a.file];
+        if (e) await putImageBlob(a.id, await zipEntryBlob(file, e, mimeOf('x.' + a.ext)));
       }
       localStorage.setItem(key, JSON.stringify(m.project));
       if (m.history) await histPut(key, m.history);

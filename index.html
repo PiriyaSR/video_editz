@@ -12,7 +12,7 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 2b</span></div>
+  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 3</span></div>
   <div class="top-actions">
     <button id="btnOpen" class="primary">Open video</button>
     <span id="chip" class="chip">No video loaded</span>
@@ -77,6 +77,7 @@
       <button data-tab="wm">Watermark</button>
       <button data-tab="cap">Captions</button>
       <button data-tab="aud">Audio</button>
+      <button data-tab="cards">Cards</button>
       <button data-tab="proj">Project</button>
       <button data-tab="exp">Export</button>
     </nav>
@@ -225,6 +226,52 @@
       <p class="muted small" id="audEmpty">Nothing added yet.</p>
       <div id="audList" class="cuelist"></div>
       <p class="muted small">Added audio is stored inside this browser. Use “Save copy” on a clip to keep a file of it on your computer.</p>
+    </div>
+
+    <!-- CARDS -->
+    <div class="tab" id="tab-cards" hidden>
+      <h4>Title card</h4>
+      <p class="muted small">A text screen with a colour or picture behind it. It goes at the playhead: put the playhead at 0:00 to show it before the video starts.</p>
+      <div class="row wrap"><button id="cardAdd" class="primary">＋ Add title card here</button></div>
+
+      <h4>Picture slideshow</h4>
+      <p class="muted small">Choose many pictures at once. Each becomes a slide on the timeline, in the order of the file list.</p>
+      <div class="row wrap">
+        <label>Seconds each <input id="ssSecs" type="number" min="1" max="120" step="0.5" value="5" style="width:70px"></label>
+        <label>Show <select id="ssFit"><option value="fit">whole picture</option><option value="fill">fill the frame (crop)</option></select></label>
+        <label>Slow zoom <select id="ssZoom"><option value="none">none</option><option value="in">zoom in</option><option value="out">zoom out</option></select></label>
+      </div>
+      <div class="row wrap"><button id="ssAdd" class="primary">＋ Add pictures here…</button></div>
+      <input type="file" id="ssInput" accept="image/*" multiple hidden>
+
+      <h4>Selected card</h4>
+      <p id="cdNone" class="muted small">Move the playhead onto a card (a purple block on the timeline) to change it.</p>
+      <div id="cdEd" hidden>
+        <label>Text <textarea id="cdText" rows="2"></textarea></label>
+        <div class="row wrap">
+          <label>Font <select id="cdFont"></select></label>
+          <label>Size <input id="cdSize" type="number" min="1" max="30" step="0.5" style="width:64px"></label>
+          <label>Place <select id="cdPos"><option value="top">top</option><option value="middle">middle</option><option value="bottom">bottom</option></select></label>
+        </div>
+        <div class="row wrap">
+          <label>Colour <input id="cdColor" type="color"></label>
+          <label class="check"><input id="cdBold" type="checkbox"> Bold</label>
+          <label class="check"><input id="cdOutline" type="checkbox"> Outline</label>
+          <label>Dark box behind text <input id="cdBox" type="range" min="0" max="0.9" step="0.05" style="width:90px"></label>
+        </div>
+        <div class="row wrap">
+          <label>Background <select id="cdBg"><option value="solid">one colour</option><option value="gradient">two-colour blend</option><option value="image">picture</option></select></label>
+          <label>Colour 1 <input id="cdC1" type="color"></label>
+          <label id="cdC2Row">Colour 2 <input id="cdC2" type="color"></label>
+        </div>
+        <div class="row wrap" id="cdPicRow">
+          <button id="cdPic">Choose picture…</button><span id="cdPicName" class="muted small"></span>
+          <label>Show <select id="cdFit"><option value="fit">whole picture</option><option value="fill">fill the frame</option></select></label>
+          <label>Slow zoom <select id="cdZoom"><option value="none">none</option><option value="in">zoom in</option><option value="out">zoom out</option></select></label>
+        </div>
+        <input type="file" id="cdPicInput" accept="image/*" hidden>
+        <div class="row wrap"><label>Length (seconds) <input id="cdDur" type="number" min="0.5" max="600" step="0.5" style="width:72px"></label><span id="cdDurNote" class="muted small"></span></div>
+      </div>
     </div>
 
     <!-- PROJECT -->

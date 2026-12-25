@@ -181,7 +181,7 @@ class Mixer {
   constructor(nch, totalSamples, origGain, overlays, sink) {
     this.nch = nch; this.total = totalSamples; this.pos = 0;
     this.origGain = origGain; this.sink = sink;
-    this.ov = overlays.map(o => ({ ...o, end: o.start + o.ch[0].length }));
+    this.ov = overlays.map(o => { const len = o.ch[0].length; return { ...o, len, end: o.loop ? Math.max(o.start + len, totalSamples) : o.start + len }; });
     this.R = Math.round(0.025 * SR);
   }
   write(chans) {
@@ -207,7 +207,12 @@ class Mixer {
         const a = Math.max(p0, ov.start), b = Math.min(p0 + n, ov.end);
         if (b <= a) continue;
         const oc = ov.ch[c], g = ov.gain;
-        for (let s = a; s < b; s++) o[s - p0] += oc[s - ov.start] * g;
+        for (let s = a; s < b; s++) {
+          let v = oc[ov.loop ? (s - ov.start) % ov.len : s - ov.start] * g;
+          if (ov.finS) { const k = (s - ov.start) / ov.finS; if (k < 1) v *= k; }
+          if (ov.foutS) { const k = (ov.end - s) / ov.foutS; if (k < 1) v *= Math.max(0, k); }
+          o[s - p0] += v;
+        }
       }
       for (let i = 0; i < n; i++) o[i] = softLimit(o[i]);
       out.push(o);
@@ -247,7 +252,7 @@ export async function prepareOverlays(inputs, nch, wet, totalSamples) {
       for (let i = 0; i < f; i++) { const k = i / f; x[i] *= k; x[x.length - 1 - i] *= k; }
       chans.push(x);
     }
-    res.push({ ch: chans, start, gain: inp.gain, orig: inp.orig });
+    res.push({ ch: chans, start, gain: inp.gain, orig: inp.orig, loop: !!inp.loop, finS: Math.round((inp.fin || 0) * SR), foutS: Math.round((inp.fout || 0) * SR) });
   }
   return res;
 }
@@ -464,7 +469,7 @@ export async function exportAudioOnly({ probe, segments, total, plan, format, ta
   let kind = format, note = '';
   try {
     if (format === 'm4a') {
-      const copyOk = plan.mode === 'copy' && segments.every(x => x.probe.audio && x.probe.audio.isAAC);
+      const copyOk = plan.mode === 'copy' && segments.every(x => x.probe && x.probe.audio && x.probe.audio.isAAC);
       let pick = null;
       if (!copyOk) { pick = await pickAudioCodec(nch, false); if (!pick) { kind = 'wav'; note = 'This browser cannot create AAC sound here, so a WAV file was saved instead.'; } }
       if (kind === 'm4a') {

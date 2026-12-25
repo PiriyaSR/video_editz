@@ -73,7 +73,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:14px;padding:14p
 .cutitem button{padding:0 8px;border-radius:999px}
 .hint{margin-top:8px;font-size:12px}
 
-.tabs{display:flex;gap:4px;margin-bottom:10px;border-bottom:1px solid var(--line);padding-bottom:8px}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px;border-bottom:1px solid var(--line);padding-bottom:8px}
 .tabs button{flex:1 1 auto;min-width:0;padding:7px 3px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:transparent;border-color:transparent}
 .tabs button.active{background:var(--panel2);border-color:var(--line);font-weight:600}
 .tab[hidden]{display:none}
@@ -130,3 +130,8 @@ button.recording{background:#b3261e;border-color:#e5484d;color:#fff}
 .hrow button{padding:1px 7px;font-size:12px}
 .progtrack{height:8px;background:#ffffff1a;border-radius:6px;overflow:hidden;margin-top:10px}
 #pkgBar{height:100%;width:0;background:var(--accent)}
+
+.clipblk.cc{background:#7c3aed}
+#tab-cards label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)}
+#tab-cards label.check{flex-direction:row;align-items:center;gap:5px}
+#tab-cards input[type=color]{height:30px;width:46px;padding:0}

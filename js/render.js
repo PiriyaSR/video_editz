@@ -89,7 +89,7 @@ function drawVideoLayer(ctx, W, H, src, dispW, dispH, rot, fmt) {
   drawRotated(ctx, src, rot, dx, dy, dw, dh);
 }
 
-function setFont(ctx, px, family, bold) {
+export function setFont(ctx, px, family, bold) {
   ctx.font = `${bold ? 'bold ' : ''}${px}px ${family}`;
 }
 
@@ -149,7 +149,7 @@ export function drawWatermark(ctx, W, H, wm, img) {
   ctx.restore();
 }
 
-function wrapText(ctx, text, maxW) {
+export function wrapText(ctx, text, maxW) {
   const out = [];
   for (const para of String(text).split('\n')) {
     const words = para.split(/\s+/).filter(Boolean);

@@ -125,3 +125,11 @@ export function segmentsBetween(clips, t0, t1, extra) {
   }
   return out;
 }
+
+// Put several clips in a row at timeline time T (splitting the clip there if needed).
+export function insertMany(clips, T, list) {
+  const r = splitAt(clips, T);
+  const out = [...r.clips];
+  out.splice(r.at, 0, ...list);
+  return { clips: out, at: r.at };
+}

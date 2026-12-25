@@ -2,6 +2,7 @@
 import { fmtTime, parseTime } from './captions.js';
 import { SR, renderToBuffer, audioChannels } from './audio.js';
 
+const FADES = [0, 1, 2, 3, 5].map(v => `<option value="${v}">${v ? v + ' s' : 'none'}</option>`).join('');
 const uid = () => Math.random().toString(36).slice(2, 9);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -64,13 +65,22 @@ export function createAudioUI(api) {
     const now = ctx.currentTime;
     for (const c of P().audio.clips) {
       const b = bufs.get(c.id), s = outStartOf(c);
-      if (!b || s === null || s + b.duration <= o) continue;
+      if (!b || s === null) continue;
+      const endT = c.loop ? Math.max(s + b.duration, state.duration) : s + b.duration;
+      if (endT <= o) continue;
       const src = ctx.createBufferSource();
       src.buffer = b;
       const g = ctx.createGain();
-      g.gain.value = c.gain;
+      const G = c.gain, t0 = now + (s - o), t1 = now + (endT - o);
+      const gAt = t => G * Math.min(1, c.fin ? Math.max(0, (t - t0) / c.fin) : 1, c.fout ? Math.max(0, (t1 - t) / c.fout) : 1);
+      g.gain.setValueAtTime(gAt(Math.max(now, t0)), now);
+      if (c.fin && t0 + c.fin > now) g.gain.linearRampToValueAtTime(gAt(t0 + c.fin), t0 + c.fin);
+      if (c.fout && t1 - c.fout > now) { g.gain.setValueAtTime(gAt(t1 - c.fout), t1 - c.fout); }
+      if (c.fout) g.gain.linearRampToValueAtTime(0, t1);
       src.connect(g).connect(ctx.destination);
-      if (s >= o) src.start(now + (s - o)); else src.start(now, o - s);
+      if (c.loop) { src.loop = true; }
+      if (s >= o) src.start(now + (s - o)); else src.start(now, c.loop ? (o - s) % b.duration : o - s);
+      if (c.loop) src.stop(t1);
       playing.push({ src, g });
     }
   }
@@ -85,7 +95,8 @@ export function createAudioUI(api) {
       if (o !== null) {
         for (const c of au.clips) {
           const b = bufs.get(c.id), s = outStartOf(c);
-          if (b && s !== null && o >= s - 0.03 && o < s + b.duration + 0.03) f = Math.min(f, c.orig);
+          const endT = b ? (c.loop ? Math.max(s + b.duration, state.duration) : s + b.duration) : 0;
+          if (b && s !== null && o >= s - 0.03 && o < endT + 0.03) f = Math.min(f, c.orig);
         }
       }
     }
@@ -127,6 +138,8 @@ export function createAudioUI(api) {
         '<label>Volume (middle = as recorded) <input class="vol" type="range" min="0" max="2" step="0.05"></label>' +
         '<label>The video’s own sound while this plays ' +
         '<select class="orig"><option value="1">Keep it</option><option value="0.2">Lower it</option><option value="0">Silence it</option></select></label>' +
+        '<div class="row wrap"><label class="check"><input class="lp" type="checkbox"> Repeat until the video ends (for music)</label>' +
+        '<label>Fade in <select class="fi">' + FADES + '</select></label><label>Fade out <select class="fo">' + FADES + '</select></label></div>' +
         '<div class="row wrap"><label class="check"><input class="cl" type="checkbox"> Remove background noise from this clip</label>' +
         '<button data-a="dl" title="Save a copy of this audio on your computer">⬇ Save copy</button></div>';
       d.querySelector('.nm').value = c.name;
@@ -134,6 +147,9 @@ export function createAudioUI(api) {
       d.querySelector('.vol').value = c.gain;
       d.querySelector('.orig').value = String(c.orig);
       d.querySelector('.cl').checked = !!c.clean;
+      d.querySelector('.lp').checked = !!c.loop;
+      d.querySelector('.fi').value = String(c.fin || 0);
+      d.querySelector('.fo').value = String(c.fout || 0);
       list.appendChild(d);
     });
   }
@@ -154,6 +170,9 @@ export function createAudioUI(api) {
       }
       if (e.target.classList.contains('orig')) { c.orig = Number(e.target.value); changed(false); }
       if (e.target.classList.contains('cl')) { c.clean = e.target.checked; changed(false); }
+      if (e.target.classList.contains('lp')) { c.loop = e.target.checked; changed(false); resync(); }
+      if (e.target.classList.contains('fi')) { c.fin = Number(e.target.value); changed(false); resync(); }
+      if (e.target.classList.contains('fo')) { c.fout = Number(e.target.value); changed(false); resync(); }
     });
     list.addEventListener('click', async e => {
       const c = clipOf(e); const a = e.target.dataset && e.target.dataset.a;
@@ -226,13 +245,13 @@ export function createAudioUI(api) {
     const t = vid.currentTime;
     const segs = getSegments(t, Math.min(t + 15, state.duration));
     const total = segs.reduce((a, x) => a + (x.e - x.s), 0);
-    if (segs.some(x => !x.probe || !x.probe.ok)) { msg.textContent = 'The video files are still being read, or one is not open. Try again in a moment.'; return; }
+    if (segs.some(x => x.kind !== 'card' && (!x.probe || !x.probe.ok))) { msg.textContent = 'The video files are still being read, or one is not open. Try again in a moment.'; return; }
     if (!total) { msg.textContent = 'Move the video to a part you are keeping, then try again.'; return; }
     msg.textContent = 'Cleaning 15 seconds…';
     try {
       const nch = audioChannels(segs, false);
       const t0 = performance.now();
-      const r = await renderToBuffer({ probe: segs[0].probe, segments: segs, total, nch, settings: { clean: au.clean, wet: wetFor(au), level: au.level, origGain: 1 }, overlays: [] });
+      const r = await renderToBuffer({ probe: (segs.find(x => x.probe) || {}).probe, segments: segs, total, nch, settings: { clean: au.clean, wet: wetFor(au), level: au.level, origGain: 1 }, overlays: [] });
       const ctx = getAC();
       if (ctx.state === 'suspended') await ctx.resume();
       const buf = ctx.createBuffer(nch, r.len, SR);
@@ -295,7 +314,7 @@ export function createAudioUI(api) {
       if (!b) continue;
       const s = c.start < segs.reduce((x, g) => x + (g.e - g.s), 0) ? c.start : null;
       if (s === null) continue;
-      out.push({ buffer: b, outStart: s, gain: c.gain, orig: c.orig, clean: c.clean });
+      out.push({ buffer: b, outStart: s, gain: c.gain, orig: c.orig, clean: c.clean, loop: !!c.loop, fin: c.fin || 0, fout: c.fout || 0 });
     }
     return out;
   }

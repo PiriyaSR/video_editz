@@ -3,6 +3,7 @@
 // layout) -> VideoEncoder (GPU) -> mp4-muxer -> file on disk. Audio is copied without re-encoding.
 import { Muxer, ArrayBufferTarget, FileSystemWritableFileStreamTarget } from '../lib/mp4-muxer.mjs';
 import { renderFrame } from './render.js';
+import { drawCard } from './cards.js';
 import { makeReader, pickAudioCodec, encodeAudioTrack, SR } from './audio.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -107,7 +108,7 @@ function editOffset(trak, timescale) {
 export async function exportVideo(opts) {
   const {
     probe, segments, W, H, project, resources,
-    bitrate, maxFps, keepAudio, target, fileHandle, onProgress, onStage, signal, audioPlan,
+    bitrate, maxFps, keepAudio, target, fileHandle, onProgress, onStage, signal, audioPlan, cardImages,
   } = opts;
   let v = probe.video;
   const plan = audioPlan || { mode: keepAudio ? 'copy' : 'none' };
@@ -237,7 +238,31 @@ export async function exportVideo(opts) {
     }
   }
 
+  // A title card / picture slide: no video file, the frames are drawn from the card description.
+  const cardCanvas = new OffscreenCanvas(W, H), cardCtx = cardCanvas.getContext('2d');
+  const outFps = encCfg.framerate || 30;
+  async function runCard(sg) {
+    const d = sg.e - sg.s, n = Math.max(1, Math.round(d * outFps));
+    for (let i = 0; i < n; i++) {
+      if (signal && signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+      if (failure) throw failure;
+      while (encoder.encodeQueueSize > 16 && !failure) await sleep(2);
+      const local = i / outFps, outUs = Math.round((outOffset + local) * 1e6);
+      drawCard(cardCtx, W, H, sg.card, (sg.s + local) / Math.max(0.001, sg.card.dur || d), cardImages);
+      renderFrame(ctx, W, H, cardCanvas, W, H, 0, project, resources, outOffset + local);
+      const vf = new VideoFrame(canvas, { timestamp: outUs, duration: Math.round(1e6 / outFps) });
+      const key = outUs - lastKeyUs >= 2e6;
+      if (key) lastKeyUs = outUs;
+      encoder.encode(vf, { keyFrame: key });
+      vf.close();
+      lastOutUs = outUs; framesOut++;
+      if (i % 15 === 0 && onProgress) { onProgress({ done: Math.min(total, outOffset + local), total, elapsed: (performance.now() - t0) / 1000 }); await sleep(0); }
+    }
+    outOffset += d;
+  }
+
   async function runSegment(sg) {
+    if (sg.kind === 'card') { await runCard(sg); return; }
     seg = sg;
     const sp = sg.probe || probe;
     v = sp.video;
