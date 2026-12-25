@@ -5,6 +5,7 @@ import { TimelinePlayer } from './player.js';
 import { cuesFromText, fmtTime, parseTime, toSRT, parseSRT } from './captions.js';
 import { probeMP4, exportVideo } from './export.js';
 import { createAudioUI, wetFor } from './audioui.js';
+import { createPack, histGet, histPut } from './pack.js';
 import { prepareOverlays, audioChannels, exportAudioOnly, pickAudioCodec, SR } from './audio.js';
 
 const $ = id => document.getElementById(id);
@@ -12,7 +13,7 @@ const canvas = $('preview'), ctx = canvas.getContext('2d');
 const LIB_KEY = 've.watermarks';
 const PROJ_PREFIX = 've.project.';
 const PREVIEW_MAX = 1100;
-const MAX_UNDO = 60;
+const MAX_HIST = 100;
 const SYNC_LEAD = 0.15; // seconds: people tap slightly late, so start the caption a touch earlier
 
 const uid = () => Math.random().toString(36).slice(2, 9);
@@ -69,7 +70,8 @@ function mergeDefaults(def, saved) {
 const state = {
   file: null, probe: null, duration: 0, sources: new Map(), // id -> { id, file, url, el, name, duration, probe }
   project: defaultProject(0), segs: [], library: loadLibrary(),
-  wmImage: null, wmImageKey: '', cutStart: null, undo: [], redo: [], lastSel: -2,
+  wmImage: null, wmImageKey: '', cutStart: null, lastSel: -2,
+  hist: { items: [], pos: 0, checks: [] }, // the steps taken, and named checkpoints
   sync: { on: false, i: 0 }, dirty: true, exporting: false, abort: null, dragging: false, lastCue: -2,
 };
 window.__ve = state; // handy for debugging
@@ -79,6 +81,22 @@ const player = new TimelinePlayer(id => { const x = state.sources.get(id); retur
 window.__player = player;
 const audioUI = createAudioUI({ $, P, vid: player, state, changed,
   getSegments: (t0, t1) => K.segmentsBetween(P().clips, t0, t1, c => ({ probe: srcProbe(c.src) })) });
+
+const pack = createPack({
+  state, P, PROJ_PREFIX,
+  saveLibrary: () => saveLibrary(), refreshWmSelect: () => refreshWmSelect(),
+  openFile: f => openFile(f), reattach: (m, f) => reattach(m, f),
+  download: (b, n) => download(b, n),
+  histForSave: () => histForSave(),
+  notify: (text, kind) => { alert(text); setChip(kind === 'ok' ? 'Done' : text, kind === 'ok' ? 'ok' : 'warn'); },
+  pkgBusy: b => {
+    $('pkgProgWrap').hidden = !b; $('pkgCancel').hidden = !b;
+    $('pkgSave').disabled = b; $('pkgOpen').disabled = b;
+    if (b) { $('pkgBar').style.width = '0%'; $('pkgText').textContent = 'Starting…'; $('pkgMsg').hidden = true; }
+  },
+  pkgProgress: (f, text) => { $('pkgBar').style.width = (f * 100).toFixed(1) + '%'; $('pkgText').textContent = text; },
+  pkgMessage: (kind, text) => { const r = $('pkgMsg'); r.hidden = false; r.className = 'result ' + kind; r.textContent = text; },
+});
 
 // ------------------------------------------------------------------ persistence
 
@@ -245,6 +263,7 @@ async function openFile(file) {
   catch (e) { state.sources = oldSources; setChip(e.message, 'warn'); return; }
   state.sources = new Map([['s0', src]]);
   for (const x of oldSources.values()) { try { x.el.pause(); } catch (e) { /* ignore */ } x.el.remove(); URL.revokeObjectURL(x.url); }
+  const storedHist = await histGet(`${PROJ_PREFIX}${file.name}|${file.size}|${file.lastModified}`);
   state.file = file;
   state.probe = null;
   const d = src.duration;
@@ -261,7 +280,11 @@ async function openFile(file) {
     p.clips = [{ id: K.uid(), grp: 'g0', src: 's0', in: 0, out: d }];
   }
   state.project = p;
-  state.undo = []; state.redo = []; state.cutStart = null;
+  state.cutStart = null;
+  const wasSaved = !!saved;
+  if (storedHist && storedHist.items && storedHist.items[storedHist.pos] && (() => { try { return JSON.stringify(JSON.parse(storedHist.items[storedHist.pos].snap).clips) === JSON.stringify(p.clips); } catch (e) { return false; } })()) {
+    state.hist = { items: storedHist.items, pos: storedHist.pos, checks: storedHist.checks || [] };
+  } else histFresh(wasSaved ? 'Opened saved project' : 'Opened video');
   $('dropzone').hidden = true;
   applyProjectToUI();
   recalc();
@@ -287,7 +310,7 @@ async function addVideoFile(file) {
   const clip = { id: K.uid(), grp: K.uid(), src: id, in: 0, out: src.duration };
   const r = K.insertAt(p.clips, T, clip);
   const start = K.layout(r.clips)[r.at].start;
-  commit(r.clips, { seek: start });
+  commit(r.clips, { seek: start, label: `Inserted “${file.name}”` });
   setChip(`Added “${file.name}” at ${fmtTime(start, false)}`, 'ok');
 }
 
@@ -395,14 +418,67 @@ function snapshot() {
   const p = P();
   return JSON.stringify({ clips: p.clips, cues: p.captions.cues, aud: p.audio.clips, sources: p.sources });
 }
+
+// ---- history: every timeline edit is a step you can jump back to; checkpoints are named steps ----
+const fmtClock = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+function histFresh(label) { state.hist = { items: [{ label, t: Date.now(), snap: snapshot() }], pos: 0, checks: [] }; }
+function histPush(label) {
+  const h = state.hist;
+  h.items.length = h.pos + 1;
+  h.items.push({ label, t: Date.now(), snap: snapshot() });
+  while (h.items.length > MAX_HIST) h.items.shift();
+  h.pos = h.items.length - 1;
+}
+let histTimer = null;
+function histSaveSoon() {
+  clearTimeout(histTimer);
+  histTimer = setTimeout(() => { const k = projKey(); if (k) histPut(k, histForSave()); }, 600);
+}
+function histForSave() {
+  const h = state.hist;
+  if (h.items[h.pos]) h.items[h.pos].snap = snapshot(); // the step we are on always holds the latest captions etc.
+  return { items: h.items, pos: h.pos, checks: h.checks };
+}
 function updateUndoButtons() {
-  $('btnUndo').disabled = !state.undo.length;
-  $('btnRedo').disabled = !state.redo.length;
+  const h = state.hist;
+  $('btnUndo').disabled = h.pos <= 0;
+  $('btnRedo').disabled = h.pos >= h.items.length - 1;
+  $('btnUndo').title = h.pos > 0 ? `Undo: ${h.items[h.pos].label} (Ctrl+Z)` : 'Nothing to undo';
+  $('btnRedo').title = h.pos < h.items.length - 1 ? `Redo: ${h.items[h.pos + 1].label} (Ctrl+Y)` : 'Nothing to redo';
+  renderHistory();
+}
+function renderHistory() {
+  const h = state.hist, list = $('histList'), cps = $('cpList');
+  list.textContent = '';
+  h.items.forEach((it, i) => {
+    const r = document.createElement('div');
+    r.className = 'hrow' + (i === h.pos ? ' cur' : i > h.pos ? ' future' : '');
+    r.innerHTML = '<span class="n"></span><span class="l"></span><span class="t"></span>';
+    r.children[0].textContent = i + 1;
+    r.children[1].textContent = it.label;
+    r.children[2].textContent = fmtClock(it.t);
+    r.title = i === h.pos ? 'You are here' : 'Go back to this step';
+    r.onclick = () => jumpTo(i);
+    list.appendChild(r);
+  });
+  const cur = list.querySelector('.cur');
+  if (cur) list.scrollTop = cur.offsetTop - list.clientHeight / 2;
+  cps.textContent = '';
+  h.checks.forEach((c, i) => {
+    const r = document.createElement('div');
+    r.className = 'hrow';
+    r.innerHTML = '<span class="l"></span><span class="t"></span><button>Go back here</button><button class="danger" title="Delete this checkpoint">✕</button>';
+    r.children[0].textContent = '★ ' + c.name;
+    r.children[1].textContent = fmtClock(c.t);
+    r.children[2].onclick = () => goSnapshot(c.snap, `Went back to checkpoint “${c.name}”`);
+    r.children[3].onclick = () => { h.checks.splice(i, 1); renderHistory(); histSaveSoon(); };
+    cps.appendChild(r);
+  });
 }
 function applySnapshot(str) {
   const d = JSON.parse(str), p = P();
   p.clips = d.clips; p.captions.cues = d.cues; p.audio.clips = d.aud;
-  // sources only ever grow, so keep any that were added since (their clips may come back with redo)
+  // sources only ever grow, so keep any that were added since (their clips may come back later)
   const have = new Set(p.sources.map(x => x.id));
   d.sources.forEach(x => { if (!have.has(x.id)) p.sources.push(x); });
   state.cutStart = null;
@@ -410,31 +486,38 @@ function applySnapshot(str) {
   renderCues();
   audioUI.refresh();
   audioUI.resync();
-  updateUndoButtons();
   player.seek(Math.min(player.currentTime, state.duration));
   changed();
+  updateUndoButtons();
+  histSaveSoon();
 }
-function undo() {
-  if (!state.undo.length || state.exporting) return;
+function jumpTo(i) {
+  const h = state.hist;
+  if (state.exporting || i === h.pos || i < 0 || i >= h.items.length) return;
   player.pause();
-  state.redo.push(snapshot());
-  applySnapshot(state.undo.pop());
+  h.items[h.pos].snap = snapshot();
+  h.pos = i;
+  applySnapshot(h.items[i].snap);
 }
-function redo() {
-  if (!state.redo.length || state.exporting) return;
+const undo = () => jumpTo(state.hist.pos - 1);
+const redo = () => jumpTo(state.hist.pos + 1);
+// go to a stored state as a new step (used by checkpoints), so it can be undone too
+function goSnapshot(snap, label) {
+  if (state.exporting) return;
   player.pause();
-  state.undo.push(snapshot());
-  applySnapshot(state.redo.pop());
+  state.hist.items[state.hist.pos].snap = snapshot();
+  applySnapshot(snap);
+  histPush(label);
+  updateUndoButtons();
+  histSaveSoon();
 }
 
-// Apply a new list of clips: captions and added voices move with their clips; the change can be undone.
+// Apply a new list of clips: captions and added voices move with their clips; the step is added to the history.
 function commit(newClips, opts = {}) {
   if (state.exporting) return;
   const p = P(), old = p.clips;
   player.pause();
-  state.undo.push(snapshot());
-  if (state.undo.length > MAX_UNDO) state.undo.shift();
-  state.redo = [];
+  state.hist.items[state.hist.pos].snap = snapshot();
   const T = K.total(newClips);
   const cr = K.remapItems(old, newClips, p.captions.cues, c => c.start, c => c.end - c.start, (c, s, l) => { c.start = s; c.end = Math.min(T, s + l); });
   const ar = K.remapItems(old, newClips, p.audio.clips, c => c.start, c => c.dur, (c, s) => { c.start = s; });
@@ -447,9 +530,11 @@ function commit(newClips, opts = {}) {
   renderCues();
   audioUI.refresh();
   audioUI.resync();
-  updateUndoButtons();
   player.seek(clamp(keep, 0, state.duration));
   changed();
+  histPush(opts.label || 'Edit');
+  updateUndoButtons();
+  histSaveSoon();
   const lost = cr.dropped + ar.dropped;
   if (lost) setChip(`${cr.dropped ? cr.dropped + ' caption' + (cr.dropped > 1 ? 's' : '') : ''}${cr.dropped && ar.dropped ? ' and ' : ''}${ar.dropped ? ar.dropped + ' added voice' + (ar.dropped > 1 ? 's' : '') : ''} on the removed part ${lost > 1 ? 'were' : 'was'} removed too. Undo brings ${lost > 1 ? 'them' : 'it'} back.`, 'warn');
 }
@@ -484,7 +569,7 @@ function doSplit() {
   if (!state.file) return;
   const r = K.splitAt(P().clips, player.currentTime);
   if (r.clips.length === P().clips.length) { note('Move the playhead into the middle of a clip, then split.'); return; }
-  commit(r.clips, { seek: K.layout(r.clips)[r.at].start });
+  commit(r.clips, { seek: K.layout(r.clips)[r.at].start, label: `Split at ${fmtTime(player.currentTime, false)}` });
 }
 function doDelete() {
   if (!state.file) return;
@@ -492,7 +577,7 @@ function doDelete() {
   const out = K.deleteClip(P().clips, i);
   if (!out) { note('This is the only clip, so it cannot be deleted.'); return; }
   const start = K.layout(P().clips)[i].start;
-  commit(out, { seek: Math.min(start, K.total(out)) });
+  commit(out, { seek: Math.min(start, K.total(out)), label: `Deleted clip ${i + 1}` });
 }
 function doMove(dir) {
   if (!state.file) return;
@@ -500,20 +585,20 @@ function doMove(dir) {
   const out = K.moveClip(P().clips, i, dir);
   if (!out) { note(dir < 0 ? 'This clip is already first.' : 'This clip is already last.'); return; }
   const local = player.currentTime - lay[i].start;
-  commit(out, { seek: K.layout(out)[i + dir].start + local });
+  commit(out, { seek: K.layout(out)[i + dir].start + local, label: `Moved clip ${i + 1} ${dir < 0 ? 'earlier' : 'later'}` });
 }
 function setIn() {
   if (!state.file) return;
   const r = K.trimStartAt(P().clips, player.currentTime);
   if (!r) { note('Put the playhead inside a clip (not at its very edge), then press I.'); return; }
-  commit(r.clips, { seek: K.layout(r.clips)[r.i].start });
+  commit(r.clips, { seek: K.layout(r.clips)[r.i].start, label: `Trimmed start of clip ${r.i + 1}` });
 }
 function setOut() {
   if (!state.file) return;
   const T = player.currentTime;
   const r = K.trimEndAt(P().clips, T);
   if (!r) { note('Put the playhead inside a clip (not at its very edge), then press O.'); return; }
-  commit(r.clips, { seek: T });
+  commit(r.clips, { seek: T, label: `Trimmed end of clip ${r.i + 1}` });
 }
 function cutStart() {
   if (!state.file) return;
@@ -525,7 +610,7 @@ function cutEnd() {
   const a = state.cutStart, b = player.currentTime;
   const out = K.removeRange(P().clips, a, b);
   if (!out) { state.cutStart = null; recalc(); note('That section is too short or would remove everything.'); return; }
-  commit(out, { seek: Math.min(a, b) });
+  commit(out, { seek: Math.min(a, b), label: `Removed ${fmtTime(Math.min(a, b), false)} to ${fmtTime(Math.max(a, b), false)}` });
 }
 
 function bindTimeline() {
@@ -542,6 +627,13 @@ function bindTimeline() {
   $('btnMoveR').onclick = () => doMove(1);
   $('btnUndo').onclick = undo;
   $('btnRedo').onclick = redo;
+  $('cpSave').onclick = () => {
+    if (!state.file) { note('Open a video first.'); return; }
+    const name = $('cpName').value.trim() || `Checkpoint ${state.hist.checks.length + 1}`;
+    state.hist.checks.unshift({ id: K.uid(), name, t: Date.now(), snap: snapshot() });
+    $('cpName').value = '';
+    renderHistory(); histSaveSoon();
+  };
   $('btnInsert').onclick = () => { if (state.file) $('insInput').click(); else note('Open your main video first.'); };
   $('insInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; addVideoFile(f); };
 }
@@ -1099,28 +1191,6 @@ function download(blob, name) {
 
 // ------------------------------------------------------------------ backup / restore
 
-function backup() {
-  const projects = {};
-  for (let i = 0; i < localStorage.length; i++) {
-    const k = localStorage.key(i);
-    if (k.startsWith(PROJ_PREFIX)) projects[k] = JSON.parse(localStorage.getItem(k));
-  }
-  const data = { app: 'lecture-video-editor', version: 1, saved: new Date().toISOString(), watermarks: state.library, projects };
-  download(new Blob([JSON.stringify(data)], { type: 'application/json' }), 'video-editor-backup.json');
-}
-async function restore(file) {
-  try {
-    const d = JSON.parse(await file.text());
-    if (d.app !== 'lecture-video-editor') throw new Error('not a backup file');
-    const ids = new Set(state.library.map(w => w.id));
-    (d.watermarks || []).forEach(w => { if (!ids.has(w.id)) state.library.push(w); });
-    saveLibrary();
-    Object.entries(d.projects || {}).forEach(([k, v]) => { if (k.startsWith(PROJ_PREFIX) && !localStorage.getItem(k)) localStorage.setItem(k, JSON.stringify(v)); });
-    refreshWmSelect();
-    alert('Backup loaded. Watermarks were added; project settings come back when you open the same video file again.');
-  } catch (e) { alert('That does not look like a backup file from this editor.'); }
-}
-
 // ------------------------------------------------------------------ wiring
 
 function applyProjectToUI() {
@@ -1162,9 +1232,13 @@ function init() {
     if (!state.file) openFile(f);
     else if (confirm('Add this video to the timeline at the playhead?\n\n(Use the “Open video” button to start a different project instead.)')) addVideoFile(f);
   });
-  $('btnBackup').onclick = backup;
+  $('btnBackup').onclick = () => pack.saveBackup();
   $('btnRestore').onclick = () => $('restoreInput').click();
-  $('restoreInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) restore(f); };
+  $('restoreInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) pack.restoreAny(f); };
+  $('pkgSave').onclick = () => pack.savePackage();
+  $('pkgCancel').onclick = () => pack.cancelPackage();
+  $('pkgOpen').onclick = () => $('pkgInput').click();
+  $('pkgInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) pack.importPackage(f); };
 
   // transport
   $('btnPlay').onclick = togglePlay;

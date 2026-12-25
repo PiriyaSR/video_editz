@@ -24,8 +24,8 @@ async function idb(mode, fn) {
     tx.onerror = () => rej(tx.error);
   });
 }
-const putBlob = (id, blob) => idb('readwrite', s => s.put(blob, id));
-const getBlob = id => idb('readonly', s => s.get(id));
+export const putBlob = (id, blob) => idb('readwrite', s => s.put(blob, id));
+export const getBlob = id => idb('readonly', s => s.get(id));
 const delBlob = id => idb('readwrite', s => s.delete(id));
 
 export const wetFor = au => (au.strength === 'gentle' ? 0.6 : 1);
