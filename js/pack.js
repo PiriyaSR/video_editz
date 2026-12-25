@@ -165,7 +165,7 @@ export function createPack(api) {
     if (picked.memory && total > 1.5 * 1024 ** 3 && !confirm(`This package is about ${(total / 1024 ** 3).toFixed(1)} GB and would be built in memory, which may fail. Continue anyway?`)) { return; }
 
     const manifest = {
-      app: APP, kind: 'package', version: 2, light: !withVideos, saved: new Date().toISOString(),
+      app: APP, kind: 'package', version: 2, light: !withVideos, virtual: !!state.virtual, saved: new Date().toISOString(),
       main: { name: state.file.name, size: state.file.size, lastModified: state.file.lastModified },
       watermarks: state.library, project: p,
       videos: vids.map(v => ({ id: v.id, name: v.name, size: v.size, lastModified: v.lastModified, file: withVideos ? `videos/${v.id}_${safe(v.name)}` : null })),
@@ -204,6 +204,7 @@ export function createPack(api) {
     if (m.app !== APP || m.kind !== 'package' || !m.main || !m.project) throw new Error('not a project package');
     if (m.light || (m.videos || []).some(v => !v.file)) {
       pending = { m, file, byName };
+      if (m.virtual && !(m.videos || []).length) { await finishWithVideos([]); return; }
       api.pkgNeedVideos((m.videos || []).map(v => v.name));
       return;
     }
@@ -229,9 +230,10 @@ export function createPack(api) {
         return new File([await zipEntryBlob(file, e)], v.name, { type: mimeOf(v.name), lastModified: v.lastModified });
       };
       const mainV = (m.videos || []).find(v => v.id === 's0');
-      if (!mainV) throw new Error('The package has no main video.');
-      api.pkgProgress(0.3, 'Opening the main video…');
-      await api.openFile(await fileOf(mainV));
+      if (!mainV && !m.virtual) throw new Error('The package has no main video.');
+      api.pkgProgress(0.3, 'Opening the project…');
+      if (m.virtual) await api.openFile(new File([], m.main.name, { lastModified: m.main.lastModified }), true);
+      else await api.openFile(await fileOf(mainV));
       const others = (m.videos || []).filter(v => v.id !== 's0');
       for (let i = 0; i < others.length; i++) {
         api.pkgProgress(0.5 + 0.5 * i / others.length, `Opening “${others[i].name}”…`);
@@ -253,9 +255,9 @@ export function createPack(api) {
     };
     const mainV = (m.videos || []).find(v => v.id === 's0');
     const mainF = mainV ? take(mainV.name) : null;
-    if (!mainF) { api.pkgMessage('err', `Please include the main video “${mainV ? mainV.name : ''}” in your selection (you can select all the videos at once).`); return; }
-    if (mainV.size && mainF.size !== mainV.size && !confirm(`“${mainF.name}” is a different size from the one you edited with. If it is a different version, the cuts may not line up. Use it anyway?`)) return;
-    const key = `${PROJ_PREFIX}${mainF.name}|${mainF.size}|${mainF.lastModified}`;
+    if (!mainF && !m.virtual) { api.pkgMessage('err', `Please include the main video “${mainV ? mainV.name : ''}” in your selection (you can select all the videos at once).`); return; }
+    if (!m.virtual && mainV.size && mainF.size !== mainV.size && !confirm(`“${mainF.name}” is a different size from the one you edited with. If it is a different version, the cuts may not line up. Use it anyway?`)) return;
+    const key = m.virtual ? projectKeyOf(m.main) : `${PROJ_PREFIX}${mainF.name}|${mainF.size}|${mainF.lastModified}`;
     if (localStorage.getItem(key) && !confirm('This computer already has saved edits for this video. Replace them with the ones from the file?')) return;
     pending = null;
     api.pkgBusy(true);
@@ -271,8 +273,9 @@ export function createPack(api) {
       }
       localStorage.setItem(key, JSON.stringify(m.project));
       if (m.history) await histPut(key, m.history);
-      api.pkgProgress(0.4, 'Opening the main video…');
-      await api.openFile(mainF);
+      api.pkgProgress(0.4, 'Opening the project…');
+      if (m.virtual) await api.openFile(new File([], m.main.name, { lastModified: m.main.lastModified }), true);
+      else await api.openFile(mainF);
       const notFound = [];
       for (const v of (m.videos || []).filter(x => x.id !== 's0')) {
         const f = take(v.name);

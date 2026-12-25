@@ -135,3 +135,5 @@ button.recording{background:#b3261e;border-color:#e5484d;color:#fff}
 #tab-cards label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)}
 #tab-cards label.check{flex-direction:row;align-items:center;gap:5px}
 #tab-cards input[type=color]{height:30px;width:46px;padding:0}
+.dz-or{margin:10px 0 6px;color:var(--muted)}
+.recent{display:flex;flex-direction:column;gap:6px;margin-top:10px}

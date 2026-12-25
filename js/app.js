@@ -88,10 +88,10 @@ const audioUI = createAudioUI({ $, P, vid: player, state, changed,
 const pack = createPack({
   state, P, PROJ_PREFIX,
   saveLibrary: () => saveLibrary(), refreshWmSelect: () => refreshWmSelect(),
-  openFile: f => openFile(f), reattach: (m, f) => reattach(m, f),
+  openFile: (f, v) => openFile(f, v), reattach: (m, f) => reattach(m, f),
   download: (b, n) => download(b, n),
   histForSave: () => histForSave(),
-  notify: (text, kind) => { alert(text); setChip(kind === 'ok' ? 'Done' : text, kind === 'ok' ? 'ok' : 'warn'); },
+  notify: (text, kind) => { renderRecent(); alert(text); setChip(kind === 'ok' ? 'Done' : text, kind === 'ok' ? 'ok' : 'warn'); },
   pkgBusy: b => {
     if (b) $('pkgPickWrap').hidden = true;
     $('pkgProgWrap').hidden = !b; $('pkgCancel').hidden = !b;
@@ -267,39 +267,44 @@ function clipsValid(p, duration) {
     (c.src !== 's0' || c.out <= duration + 0.5));
 }
 
-async function openFile(file) {
+async function openFile(file, virtual = false) {
   if (!file) return;
-  setChip('Reading video…', '');
+  setChip(virtual ? 'Opening slideshow…' : 'Reading video…', '');
   if (player.playing) player.pause();
   let src;
   const oldSources = new Map(state.sources);
   state.sources = new Map();
-  try { src = await loadSource('s0', file); }
-  catch (e) { state.sources = oldSources; setChip(e.message, 'warn'); return; }
-  state.sources = new Map([['s0', src]]);
+  if (!virtual) {
+    try { src = await loadSource('s0', file); }
+    catch (e) { state.sources = oldSources; setChip(e.message, 'warn'); return; }
+    state.sources = new Map([['s0', src]]);
+  }
+  state.virtual = !!virtual; // a project with no main video file: it starts from title cards / pictures
   for (const x of oldSources.values()) { try { x.el.pause(); } catch (e) { /* ignore */ } x.el.remove(); URL.revokeObjectURL(x.url); }
   const storedHist = await histGet(`${PROJ_PREFIX}${file.name}|${file.size}|${file.lastModified}`);
   state.file = file;
   state.probe = null;
-  const d = src.duration;
+  const d = src ? src.duration : 0;
   const saved = (() => { try { return JSON.parse(localStorage.getItem(projKey()) || 'null'); } catch (e) { return null; } })();
   const p = mergeDefaults(defaultProject(d), saved);
-  const me = { id: 's0', name: file.name, size: file.size, lastModified: file.lastModified, duration: d };
-  p.sources = [me, ...(Array.isArray(p.sources) ? p.sources.filter(x => x.id !== 's0') : [])];
+  const me = src ? { id: 's0', name: file.name, size: file.size, lastModified: file.lastModified, duration: d } : null;
+  p.sources = [...(me ? [me] : []), ...(Array.isArray(p.sources) ? p.sources.filter(x => x.id !== 's0') : [])];
   if (saved && !clipsValid(p, d)) {
     if (saved.trim && !(Array.isArray(saved.clips) && saved.clips.length)) migrateOld(p, saved, d);
     else p.clips = [];
   }
   if (!clipsValid(p, d)) {
-    p.sources = [me];
-    p.clips = [{ id: K.uid(), grp: 'g0', src: 's0', in: 0, out: d }];
+    p.sources = me ? [me] : [];
+    p.clips = me ? [{ id: K.uid(), grp: 'g0', src: 's0', in: 0, out: d }]
+      : [newCardClip(newCard({ text: file.name.replace(/\.slideshow$/, '') }), 4)];
   }
   state.project = p;
   state.cutStart = null;
   const wasSaved = !!saved;
   if (storedHist && storedHist.items && storedHist.items[storedHist.pos] && (() => { try { return JSON.stringify(JSON.parse(storedHist.items[storedHist.pos].snap).clips) === JSON.stringify(p.clips); } catch (e) { return false; } })()) {
     state.hist = { items: storedHist.items, pos: storedHist.pos, checks: storedHist.checks || [] };
-  } else histFresh(wasSaved ? 'Opened saved project' : 'Opened video');
+  } else histFresh(wasSaved ? 'Opened saved project' : virtual ? 'New slideshow' : 'Opened video');
+  if (virtual) setChip('Slideshow project: add title cards and pictures in the Cards tab. You can add videos later.', 'ok');
   $('dropzone').hidden = true;
   applyProjectToUI();
   recalc();
@@ -307,6 +312,29 @@ async function openFile(file) {
   updateUndoButtons();
   state.dirty = true;
   changed(false);
+}
+
+// A project that starts without any video: a pretend file just gives it a name to be saved under.
+function startSlideshow() {
+  const name = (prompt('Name this slideshow project:', 'My slideshow') || '').trim().replace(/[\\/:*?"<>|]/g, '_');
+  if (!name) return;
+  openFile(new File([], name + '.slideshow', { lastModified: Date.now() }), true);
+}
+function renderRecent() {
+  const box = $('recentShows');
+  box.textContent = '';
+  const items = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    const m = k.startsWith(PROJ_PREFIX) && k.slice(PROJ_PREFIX.length).match(/^(.*\.slideshow)\|0\|(\d+)$/);
+    if (m) items.push({ name: m[1], lm: Number(m[2]) });
+  }
+  items.sort((a, b) => b.lm - a.lm).slice(0, 5).forEach(it => {
+    const b = document.createElement('button');
+    b.textContent = 'Continue “' + it.name.replace(/\.slideshow$/, '') + '”';
+    b.onclick = e => { e.stopPropagation(); openFile(new File([], it.name, { lastModified: it.lm }), true); };
+    box.appendChild(b);
+  });
 }
 
 // Add another video to the timeline at the playhead.
@@ -1162,7 +1190,7 @@ function exportProblem(needVideo) {
     if (!sg.probe) return 'Still reading the video files… try again in a moment.';
     if (!sg.probe.ok) return `Export needs MP4 or MOV files (H.264 video). “${srcName(sg.src)}”: ${sg.probe.reason}`;
   }
-  if (!refProbe(state.segs)) return 'Export needs at least the main video to be readable (MP4 or MOV).';
+  if (state.segs.some(x => x.kind !== 'card') && !refProbe(state.segs)) return 'Export needs at least one readable video (MP4 or MOV).';
   return '';
 }
 const refProbe = segs => { const g = segs.find(x => x.kind !== 'card' && x.probe && x.probe.ok); return g ? g.probe : (srcProbe('s0') && srcProbe('s0').ok ? srcProbe('s0') : null); };
@@ -1343,6 +1371,8 @@ function init() {
   });
 
   // open / drop
+  $('btnNewShow').onclick = e => { e.stopPropagation(); startSlideshow(); };
+  renderRecent();
   $('btnOpen').onclick = () => $('fileInput').click();
   $('dropzone').onclick = () => $('fileInput').click();
   $('fileInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; openFile(f); };

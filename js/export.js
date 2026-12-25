@@ -110,9 +110,9 @@ export async function exportVideo(opts) {
     probe, segments, W, H, project, resources,
     bitrate, maxFps, keepAudio, target, fileHandle, onProgress, onStage, signal, audioPlan, cardImages,
   } = opts;
-  let v = probe.video;
+  let v = probe ? probe.video : null; // probe is null when the project has only title cards / pictures
   const plan = audioPlan || { mode: keepAudio ? 'copy' : 'none' };
-  const a0 = (plan.mode === 'copy' && probe.audio && probe.audio.isAAC) ? probe.audio : null;
+  const a0 = (plan.mode === 'copy' && probe && probe.audio && probe.audio.isAAC) ? probe.audio : null;
   let a = a0; // the sound track of the video being read right now (when copying the sound)
   let procPick = null;
   if (plan.mode === 'process') procPick = await pickAudioCodec(plan.nch);
@@ -120,7 +120,7 @@ export async function exportVideo(opts) {
   if (!window.VideoDecoder || !window.VideoEncoder) throw new Error('This browser has no WebCodecs. Please use Chrome or Edge.');
 
   const decCfgOf = p => ({ codec: p.video.codec, codedWidth: p.video.codedW, codedHeight: p.video.codedH, description: p.video.description });
-  for (const p of new Set(segments.map(x => x.probe || probe))) {
+  for (const p of new Set(segments.filter(x => x.kind !== 'card').map(x => x.probe || probe))) {
     const sup = await VideoDecoder.isConfigSupported(decCfgOf(p)).catch(() => ({ supported: false }));
     if (!sup.supported) {
       throw new Error(`This computer cannot decode the format of "${p.file.name}" (${p.video.codec}). If it is a phone video, set the camera to "Most compatible" (H.264).`);
@@ -135,7 +135,7 @@ export async function exportVideo(opts) {
     for (const codec of codecs) {
       const cfg = {
         codec, width: W, height: H, bitrate: Math.round(bitrate),
-        framerate: Math.min(maxFps || 999, Math.max(1, Math.round(probe.fps))),
+        framerate: Math.min(maxFps || 999, Math.max(1, Math.round(probe ? probe.fps : 30))),
         hardwareAcceleration: hw, avc: { format: 'avc' }, latencyMode: 'quality',
       };
       const s = await VideoEncoder.isConfigSupported(cfg).catch(() => ({ supported: false }));
@@ -174,14 +174,14 @@ export async function exportVideo(opts) {
   });
   encoder.configure(encCfg);
 
-  const decoder = new VideoDecoder({ output: onFrame, error: e => { failure = failure || e; } });
+  const decoder = probe ? new VideoDecoder({ output: onFrame, error: e => { failure = failure || e; } }) : null;
   let curProbe = probe;
-  decoder.configure(decCfgOf(probe));
+  if (decoder) decoder.configure(decCfgOf(probe));
 
   const vReaders = new Map(), aReaders = new Map();
   const readerFor = (m, f) => { if (!m.has(f)) m.set(f, makeReader(f)); return m.get(f); };
-  let readVideo = readerFor(vReaders, probe.file);
-  let readAudio = readerFor(aReaders, probe.file);
+  let readVideo = probe ? readerFor(vReaders, probe.file) : null;
+  let readAudio = probe ? readerFor(aReaders, probe.file) : null;
   const total = segments.reduce((s, x) => s + (x.e - x.s), 0);
   const t0 = performance.now();
   let outOffset = 0;               // seconds, start of the current segment on the output timeline
@@ -337,12 +337,12 @@ export async function exportVideo(opts) {
     muxer.finalize();
     if (writable) await writable.close();
   } catch (e) {
-    try { decoder.close(); } catch (_) { /* ignore */ }
+    try { if (decoder) decoder.close(); } catch (_) { /* ignore */ }
     try { encoder.close(); } catch (_) { /* ignore */ }
     if (writable) { try { await writable.abort(); } catch (_) { /* ignore */ } }
     throw e;
   }
-  try { decoder.close(); encoder.close(); } catch (_) { /* ignore */ }
+  try { if (decoder) decoder.close(); encoder.close(); } catch (_) { /* ignore */ }
 
   const elapsed = (performance.now() - t0) / 1000;
   onProgress && onProgress({ done: total, total, elapsed });
