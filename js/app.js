@@ -90,9 +90,16 @@ const pack = createPack({
   histForSave: () => histForSave(),
   notify: (text, kind) => { alert(text); setChip(kind === 'ok' ? 'Done' : text, kind === 'ok' ? 'ok' : 'warn'); },
   pkgBusy: b => {
+    if (b) $('pkgPickWrap').hidden = true;
     $('pkgProgWrap').hidden = !b; $('pkgCancel').hidden = !b;
-    $('pkgSave').disabled = b; $('pkgOpen').disabled = b;
+    $('pkgSave').disabled = b; $('pkgSaveLight').disabled = b; $('pkgOpen').disabled = b;
     if (b) { $('pkgBar').style.width = '0%'; $('pkgText').textContent = 'Starting…'; $('pkgMsg').hidden = true; }
+  },
+  pkgNeedVideos: names => {
+    document.querySelector('.tabs button[data-tab=proj]').click();
+    $('pkgPickWrap').hidden = false;
+    $('pkgPickText').textContent = `Now choose the video files this project used (select them all at once): ${names.map(n => '“' + n + '”').join(', ')}. Your steps and captions will be applied to them.`;
+    $('pkgMsg').hidden = true;
   },
   pkgProgress: (f, text) => { $('pkgBar').style.width = (f * 100).toFixed(1) + '%'; $('pkgText').textContent = text; },
   pkgMessage: (kind, text) => { const r = $('pkgMsg'); r.hidden = false; r.className = 'result ' + kind; r.textContent = text; },
@@ -1235,7 +1242,10 @@ function init() {
   $('btnBackup').onclick = () => pack.saveBackup();
   $('btnRestore').onclick = () => $('restoreInput').click();
   $('restoreInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) pack.restoreAny(f); };
-  $('pkgSave').onclick = () => pack.savePackage();
+  $('pkgSave').onclick = () => pack.savePackage(true);
+  $('pkgSaveLight').onclick = () => pack.savePackage(false);
+  $('pkgPick').onclick = () => $('pkgVideos').click();
+  $('pkgVideos').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) pack.finishWithVideos(fs); };
   $('pkgCancel').onclick = () => pack.cancelPackage();
   $('pkgOpen').onclick = () => $('pkgInput').click();
   $('pkgInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) pack.importPackage(f); };

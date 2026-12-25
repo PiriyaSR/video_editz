@@ -43,7 +43,7 @@ async function chooseSink(suggestedName) {
 
 export function createPack(api) {
   const { state, P, PROJ_PREFIX } = api;
-  let cancel = null;
+  let cancel = null, pending = null;
 
   const projectKeyOf = m => `${PROJ_PREFIX}${m.name}|${m.size}|${m.lastModified}`;
 
@@ -120,17 +120,17 @@ export function createPack(api) {
   }
 
   // ---------- project package: everything needed to carry on, in one zip ----------
-  async function savePackage() {
+  async function savePackage(withVideos = true) {
     if (state.exporting || cancel) return;
     if (!state.file) { api.pkgMessage('err', 'Open a video first.'); return; }
     const p = P();
     const usedIds = new Set(p.clips.map(c => c.src));
     usedIds.add('s0');
-    const miss = p.sources.filter(x => usedIds.has(x.id) && !state.sources.has(x.id));
+    const miss = withVideos ? p.sources.filter(x => usedIds.has(x.id) && !state.sources.has(x.id)) : [];
     if (miss.length) { api.pkgMessage('err', `These videos are not open yet: ${miss.map(m => '“' + m.name + '”').join(', ')}. Use “Open it again” under the timeline, then save.`); return; }
     const vids = p.sources.filter(x => usedIds.has(x.id));
     const base = (state.file.name || 'project').replace(/\.[^.]+$/, '');
-    const picked = await chooseSink(base + '_project.zip');
+    const picked = await chooseSink(base + (withVideos ? '_project.zip' : '_edits.zip'));
     if (!picked) return;
 
     const audio = [], ablobs = [];
@@ -138,14 +138,14 @@ export function createPack(api) {
       const b = await getBlob(c.id).catch(() => null);
       if (b) { audio.push({ id: c.id, ext: c.ext || 'webm', file: `audio/${c.id}.${c.ext || 'webm'}` }); ablobs.push(b); }
     }
-    const total = vids.reduce((a, v) => a + state.sources.get(v.id).file.size, 0) + ablobs.reduce((a, b) => a + b.size, 0);
+    const total = (withVideos ? vids.reduce((a, v) => a + state.sources.get(v.id).file.size, 0) : 0) + ablobs.reduce((a, b) => a + b.size, 0);
     if (picked.memory && total > 1.5 * 1024 ** 3 && !confirm(`This package is about ${(total / 1024 ** 3).toFixed(1)} GB and would be built in memory, which may fail. Continue anyway?`)) { return; }
 
     const manifest = {
-      app: APP, kind: 'package', version: 2, saved: new Date().toISOString(),
+      app: APP, kind: 'package', version: 2, light: !withVideos, saved: new Date().toISOString(),
       main: { name: state.file.name, size: state.file.size, lastModified: state.file.lastModified },
       watermarks: state.library, project: p,
-      videos: vids.map(v => ({ id: v.id, name: v.name, size: v.size, lastModified: v.lastModified, file: `videos/${v.id}_${safe(v.name)}` })),
+      videos: vids.map(v => ({ id: v.id, name: v.name, size: v.size, lastModified: v.lastModified, file: withVideos ? `videos/${v.id}_${safe(v.name)}` : null })),
       audio, history: api.histForSave(),
     };
     cancel = { flag: false };
@@ -160,10 +160,10 @@ export function createPack(api) {
       const zw = new ZipWriter(picked.sink);
       await zw.addText('project.json', JSON.stringify(manifest));
       for (let i = 0; i < audio.length; i++) await zw.addBlob(audio[i].file, ablobs[i], tick);
-      for (const v of manifest.videos) await zw.addBlob(v.file, state.sources.get(v.id).file, tick);
+      if (withVideos) for (const v of manifest.videos) await zw.addBlob(v.file, state.sources.get(v.id).file, tick);
       await zw.finish();
-      if (picked.memory) api.download(picked.sink.blob(), base + '_project.zip');
-      api.pkgMessage('ok', `Saved the project: ${manifest.videos.length} video(s), ${audio.length} added voice(s), ${manifest.history ? manifest.history.items.length : 0} steps. ` + (picked.memory ? 'Your browser downloaded the file.' : 'Saved where you chose.'));
+      if (picked.memory) api.download(picked.sink.blob(), base + (withVideos ? '_project.zip' : '_edits.zip'));
+      api.pkgMessage('ok', (withVideos ? `Saved the project with ${manifest.videos.length} video(s)` : `Saved your edits (no videos). When you open this file you will be asked to choose these videos again: ${manifest.videos.map(v => '“' + v.name + '”').join(', ')}`) + `, ${audio.length} added voice(s), ${manifest.history ? manifest.history.items.length : 0} steps. ` + (picked.memory ? 'Your browser downloaded the file.' : 'Saved where you chose.'));
     } catch (e) {
       picked.abort();
       if (e && e.name === 'AbortError') api.pkgMessage('err', 'Cancelled. No file was kept.');
@@ -178,6 +178,11 @@ export function createPack(api) {
     if (!byName['project.json']) throw new Error('not a project package');
     const m = JSON.parse(await zipEntryText(file, byName['project.json']));
     if (m.app !== APP || m.kind !== 'package' || !m.main || !m.project) throw new Error('not a project package');
+    if (m.light || (m.videos || []).some(v => !v.file)) {
+      pending = { m, file, byName };
+      api.pkgNeedVideos((m.videos || []).map(v => v.name));
+      return;
+    }
     const key = projectKeyOf(m.main);
     if (localStorage.getItem(key) && !confirm('This computer already has saved edits for this video. Replace them with the ones from the package?')) return;
     api.pkgBusy(true);
@@ -209,5 +214,44 @@ export function createPack(api) {
     finally { api.pkgBusy(false); }
   }
 
-  return { saveBackup, restoreAny, savePackage, cancelPackage, importPackage };
+  // The edits file was opened; now the person has chosen the videos (all at once). Match them by name.
+  async function finishWithVideos(files) {
+    if (!pending) return;
+    const { m, file, byName } = pending;
+    const list = [...files];
+    const take = name => {
+      const i = list.findIndex(f => f.name.toLowerCase() === name.toLowerCase());
+      return i >= 0 ? list.splice(i, 1)[0] : null;
+    };
+    const mainV = (m.videos || []).find(v => v.id === 's0');
+    const mainF = mainV ? take(mainV.name) : null;
+    if (!mainF) { api.pkgMessage('err', `Please include the main video “${mainV ? mainV.name : ''}” in your selection (you can select all the videos at once).`); return; }
+    if (mainV.size && mainF.size !== mainV.size && !confirm(`“${mainF.name}” is a different size from the one you edited with. If it is a different version, the cuts may not line up. Use it anyway?`)) return;
+    const key = `${PROJ_PREFIX}${mainF.name}|${mainF.size}|${mainF.lastModified}`;
+    if (localStorage.getItem(key) && !confirm('This computer already has saved edits for this video. Replace them with the ones from the file?')) return;
+    pending = null;
+    api.pkgBusy(true);
+    try {
+      await mergeWatermarks(m.watermarks);
+      for (const a of m.audio || []) {
+        const e = byName[a.file];
+        if (e) await putBlob(a.id, await zipEntryBlob(file, e, mimeOf(a.file)));
+      }
+      localStorage.setItem(key, JSON.stringify(m.project));
+      if (m.history) await histPut(key, m.history);
+      api.pkgProgress(0.4, 'Opening the main video…');
+      await api.openFile(mainF);
+      const notFound = [];
+      for (const v of (m.videos || []).filter(x => x.id !== 's0')) {
+        const f = take(v.name);
+        if (f) await api.reattach({ id: v.id, name: v.name }, f); else notFound.push(v.name);
+      }
+      api.pkgMessage(notFound.length ? 'err' : 'ok', notFound.length
+        ? `Opened your edits. These videos were not in your selection, so they show as black until you use “Open it again” under the timeline: ${notFound.map(n => '“' + n + '”').join(', ')}.`
+        : 'Opened your edits. Everything is back as you left it.');
+    } catch (e) { api.pkgMessage('err', 'Could not open the edits: ' + (e && e.message ? e.message : e)); console.error(e); }
+    finally { api.pkgBusy(false); }
+  }
+
+  return { finishWithVideos, saveBackup, restoreAny, savePackage, cancelPackage, importPackage };
 }

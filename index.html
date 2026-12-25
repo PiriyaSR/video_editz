@@ -238,14 +238,22 @@
       <div class="row"><input id="cpName" type="text" placeholder="Name this moment" style="flex:1"><button id="cpSave">Save checkpoint</button></div>
       <div id="cpList" class="hlist"></div>
 
-      <h4>Whole project in one file</h4>
-      <p class="muted small">Puts the videos you used, the voices you added, your captions, watermark choice, steps and checkpoints into one .zip. Open it later (or on another computer) in one click. The zip is about as big as your videos, so choose a folder with enough space.</p>
+      <h4>Save your work to a file</h4>
+      <p class="muted small"><b>Edits only (small):</b> your cuts, captions, watermark choice, added voices, steps and checkpoints. No videos are inside, so it is tiny. When you open it later you choose the videos again (keep their file names) and everything is applied.</p>
+      <p class="muted small"><b>With videos:</b> the same plus a copy of your videos in one big zip. Only for moving to another computer.</p>
+      <p class="muted small">Your original video files are only ever read, never changed or deleted.</p>
       <div class="row wrap">
-        <button id="pkgSave" class="primary">Save project (.zip)</button>
-        <button id="pkgOpen">Open project (.zip)</button>
+        <button id="pkgSaveLight" class="primary">Save edits file</button>
+        <button id="pkgSave">Save with videos (.zip)</button>
+        <button id="pkgOpen">Open edits file / project</button>
         <button id="pkgCancel" class="danger" hidden>Cancel</button>
       </div>
       <input type="file" id="pkgInput" accept=".zip,application/zip" hidden>
+      <div id="pkgPickWrap" class="result" hidden>
+        <div id="pkgPickText"></div>
+        <div class="row"><button id="pkgPick" class="primary">Choose the videos…</button></div>
+        <input type="file" id="pkgVideos" accept="video/*,.mp4,.mov,.m4v" multiple hidden>
+      </div>
       <div id="pkgProgWrap" hidden><div class="progtrack"><div id="pkgBar"></div></div><div id="pkgText" class="muted small"></div></div>
       <div id="pkgMsg" class="result" hidden></div>
     </div>
