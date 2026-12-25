@@ -261,7 +261,6 @@ export async function runAudioPipeline({ probe, segments, total, settings, overl
   const mod = settings.clean ? await loadRNNoise() : null;
   const cleaners = mod ? Array.from({ length: nch }, () => new Cleaner(mod, settings.wet ?? 1)) : null;
   const leveler = settings.level ? new Leveler() : null;
-  const a = probe && probe.audio;
 
   const emit = chans => {
     let out = chans;
@@ -276,19 +275,24 @@ export async function runAudioPipeline({ probe, segments, total, settings, overl
   const waitSink = async () => { while (sink.busy && sink.busy()) { if (signal && signal.aborted) throw abortErr(); await sleep(2); } };
 
   try {
-    if (!a) {
-      // no sound in the video: the inserted voices/music play over silence
-      while (mixer.pos < totalSamples) {
+    const readers = new Map();
+    for (const seg of segments) {
         if (signal && signal.aborted) throw abortErr();
-        const n = Math.min(SR, totalSamples - mixer.pos);
-        emit(Array.from({ length: nch }, () => new Float32Array(n)));
-        await waitSink();
-      }
-    } else {
-      const read = makeReader(probe.file);
-      const at = a.timescale;
-      for (const seg of segments) {
-        if (signal && signal.aborted) throw abortErr();
+        const a = seg.probe && seg.probe.audio;
+        if (!a) {
+          // this video has no sound: silence for its length (inserted voices/music still play over it)
+          let left = Math.round((seg.e - seg.s) * SR);
+          while (left > 0) {
+            if (signal && signal.aborted) throw abortErr();
+            const n = Math.min(SR, left);
+            emit(Array.from({ length: nch }, () => new Float32Array(n)));
+            left -= n;
+            await waitSink();
+          }
+          continue;
+        }
+        if (!readers.has(seg.probe.file)) readers.set(seg.probe.file, makeReader(seg.probe.file));
+        const read = readers.get(seg.probe.file), at = a.timescale;
         let failure = null;
         const resamplers = Array.from({ length: nch }, () => new Resampler(a.sampleRate, SR));
         const decoder = new AudioDecoder({
@@ -331,7 +335,6 @@ export async function runAudioPipeline({ probe, segments, total, settings, overl
         await decoder.flush();
         decoder.close();
         if (failure) throw failure;
-      }
     }
     if (cleaners) {
       const tails = cleaners.map(c => c.flush());
@@ -445,8 +448,9 @@ export async function renderToBuffer(args) {
 
 // ---------------------------------------------------------------- audio-only export (M4A / WAV)
 
-export function audioChannels(probe, overlaysHaveStereo) {
-  if (probe && probe.audio) return Math.max(1, Math.min(2, probe.audio.channels || 2));
+export function audioChannels(segments, overlaysHaveStereo) {
+  const chs = (segments || []).map(x => x.probe && x.probe.audio && x.probe.audio.channels).filter(Boolean);
+  if (chs.length) return Math.max(1, Math.min(2, Math.max(...chs)));
   return overlaysHaveStereo ? 2 : 1;
 }
 
@@ -460,11 +464,11 @@ export async function exportAudioOnly({ probe, segments, total, plan, format, ta
   let kind = format, note = '';
   try {
     if (format === 'm4a') {
-      const copyOk = plan.mode === 'copy' && probe.audio && probe.audio.isAAC;
+      const copyOk = plan.mode === 'copy' && segments.every(x => x.probe.audio && x.probe.audio.isAAC);
       let pick = null;
       if (!copyOk) { pick = await pickAudioCodec(nch, false); if (!pick) { kind = 'wav'; note = 'This browser cannot create AAC sound here, so a WAV file was saved instead.'; } }
       if (kind === 'm4a') {
-        const aud = copyOk ? probe.audio : null;
+        const aud = copyOk ? segments[0].probe.audio : null;
         const tgt = toFile ? new FileSystemWritableFileStreamTarget(writable, { chunkSize: 4 * 1024 * 1024 }) : new ArrayBufferTarget();
         const muxer = new Muxer({
           target: tgt,
@@ -473,17 +477,20 @@ export async function exportAudioOnly({ probe, segments, total, plan, format, ta
           firstTimestampBehavior: 'offset',
         });
         if (copyOk) {
-          const read = makeReader(probe.file), at = aud.timescale;
+          const readers = new Map();
           let meta = { decoderConfig: { codec: aud.codec, numberOfChannels: aud.channels, sampleRate: aud.sampleRate, description: aud.asc } };
           let outOff = 0;
           for (const seg of segments) {
-            const S = aud.samples;
+            const a2 = seg.probe.audio, at = a2.timescale;
+            if (!readers.has(seg.probe.file)) readers.set(seg.probe.file, makeReader(seg.probe.file));
+            const read = readers.get(seg.probe.file);
+            const S = a2.samples;
             let k = 0;
-            while (k < S.length && (S[k].cts + S[k].duration) / at - aud.offset <= seg.s) k++;
-            for (; k < S.length && S[k].cts / at - aud.offset < seg.e; k++) {
+            while (k < S.length && (S[k].cts + S[k].duration) / at - a2.offset <= seg.s) k++;
+            for (; k < S.length && S[k].cts / at - a2.offset < seg.e; k++) {
               if (signal && signal.aborted) throw abortErr();
               const d = await read(S[k].offset, S[k].size);
-              const outSec = Math.max(outOff, S[k].cts / at - aud.offset - seg.s + outOff);
+              const outSec = Math.max(outOff, S[k].cts / at - a2.offset - seg.s + outOff);
               muxer.addAudioChunkRaw(new Uint8Array(d), 'key', Math.round(outSec * 1e6), Math.round(S[k].duration / at * 1e6), meta);
               meta = undefined;
               if (k % 200 === 0) { onProgress && onProgress(outSec, total); await sleep(0); }

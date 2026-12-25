@@ -12,7 +12,7 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 1</span></div>
+  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 2</span></div>
   <div class="top-actions">
     <button id="btnOpen" class="primary">Open video</button>
     <span id="chip" class="chip">No video loaded</span>
@@ -35,7 +35,6 @@
       </div>
       <div id="syncBanner" class="sync-banner" hidden></div>
     </div>
-    <video id="vid" playsinline preload="auto"></video>
 
     <div class="transport">
       <button id="btnBack" title="Back 5 seconds (Shift+Left)">⏪</button>
@@ -45,21 +44,31 @@
       <span id="editedLabel" class="muted"></span>
     </div>
 
-    <div class="seekwrap">
-      <div id="marks"></div>
-      <input type="range" id="seek" min="0" max="1" step="0.01" value="0">
-    </div>
+    <div class="seekwrap"><input type="range" id="seek" min="0" max="1" step="0.01" value="0"></div>
+
+    <div id="tl" title="Click a clip to jump to it"><div id="playhead"></div></div>
+    <div id="missing" class="missing"></div>
 
     <div class="trimrow">
-      <button id="btnIn" title="Keep video from here (I)">[ Start here <kbd>I</kbd></button>
-      <button id="btnOut" title="Keep video until here (O)">End here <kbd>O</kbd> ]</button>
+      <button id="btnSplit" title="Cut the clip in two at the playhead (S)">✂ Split <kbd>S</kbd></button>
+      <button id="btnDelClip" title="Delete the highlighted clip; what follows moves up (Delete)">🗑 Delete clip <kbd>Del</kbd></button>
+      <button id="btnMoveL" title="Move the highlighted clip earlier">◀</button>
+      <button id="btnMoveR" title="Move the highlighted clip later">▶</button>
+      <button id="btnInsert" title="Add another video at the playhead">+ Insert video here</button>
+      <input type="file" id="insInput" accept="video/*,.mp4,.mov,.m4v" hidden>
       <span class="sep"></span>
-      <button id="btnCutStart" title="Mark where a removed section starts (X)">✂ Cut from here <kbd>X</kbd></button>
+      <button id="btnUndo" title="Undo (Ctrl+Z)">↶ Undo</button>
+      <button id="btnRedo" title="Redo (Ctrl+Y)">↷ Redo</button>
+    </div>
+    <div class="trimrow">
+      <button id="btnIn" title="Remove the start of this clip, up to the playhead (I)">[ Trim start here <kbd>I</kbd></button>
+      <button id="btnOut" title="Remove the end of this clip, after the playhead (O)">Trim end here <kbd>O</kbd> ]</button>
+      <span class="sep"></span>
+      <button id="btnCutStart" title="Mark where a section to remove starts (X)">✂ Remove from here <kbd>X</kbd></button>
       <button id="btnCutEnd" title="Remove the section up to here (C)">…to here <kbd>C</kbd></button>
       <span id="trimInfo" class="muted"></span>
     </div>
-    <div id="cutList" class="cutlist"></div>
-    <div class="hint muted">Shortcuts: Space play/pause · ←/→ one frame · Shift+←/→ 5 seconds · I / O trim · X / C cut a section</div>
+    <div class="hint muted">Shortcuts: Space play/pause · ←/→ one frame · Shift+←/→ 5 seconds · S split · Delete remove clip · I / O trim · X / C remove a section · Ctrl+Z undo · Ctrl+Y redo</div>
   </section>
 
   <aside id="panel">

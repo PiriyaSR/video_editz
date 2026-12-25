@@ -109,18 +109,21 @@ export async function exportVideo(opts) {
     probe, segments, W, H, project, resources,
     bitrate, maxFps, keepAudio, target, fileHandle, onProgress, onStage, signal, audioPlan,
   } = opts;
-  const v = probe.video;
+  let v = probe.video;
   const plan = audioPlan || { mode: keepAudio ? 'copy' : 'none' };
-  const a = (plan.mode === 'copy' && probe.audio && probe.audio.isAAC) ? probe.audio : null;
+  const a0 = (plan.mode === 'copy' && probe.audio && probe.audio.isAAC) ? probe.audio : null;
+  let a = a0; // the sound track of the video being read right now (when copying the sound)
   let procPick = null;
   if (plan.mode === 'process') procPick = await pickAudioCodec(plan.nch);
 
   if (!window.VideoDecoder || !window.VideoEncoder) throw new Error('This browser has no WebCodecs. Please use Chrome or Edge.');
 
-  const decCfg = { codec: v.codec, codedWidth: v.codedW, codedHeight: v.codedH, description: v.description };
-  const decSupport = await VideoDecoder.isConfigSupported(decCfg).catch(() => ({ supported: false }));
-  if (!decSupport.supported) {
-    throw new Error(`This computer cannot decode this video's format (${v.codec}). If it is a phone video, set the camera to "Most compatible" (H.264).`);
+  const decCfgOf = p => ({ codec: p.video.codec, codedWidth: p.video.codedW, codedHeight: p.video.codedH, description: p.video.description });
+  for (const p of new Set(segments.map(x => x.probe || probe))) {
+    const sup = await VideoDecoder.isConfigSupported(decCfgOf(p)).catch(() => ({ supported: false }));
+    if (!sup.supported) {
+      throw new Error(`This computer cannot decode the format of "${p.file.name}" (${p.video.codec}). If it is a phone video, set the camera to "Most compatible" (H.264).`);
+    }
   }
 
   // pick an encoder configuration the machine supports
@@ -171,17 +174,20 @@ export async function exportVideo(opts) {
   encoder.configure(encCfg);
 
   const decoder = new VideoDecoder({ output: onFrame, error: e => { failure = failure || e; } });
-  decoder.configure(decCfg);
+  let curProbe = probe;
+  decoder.configure(decCfgOf(probe));
 
-  const readVideo = makeReader(probe.file);
-  const readAudio = makeReader(probe.file);
+  const vReaders = new Map(), aReaders = new Map();
+  const readerFor = (m, f) => { if (!m.has(f)) m.set(f, makeReader(f)); return m.get(f); };
+  let readVideo = readerFor(vReaders, probe.file);
+  let readAudio = readerFor(aReaders, probe.file);
   const total = segments.reduce((s, x) => s + (x.e - x.s), 0);
   const t0 = performance.now();
   let outOffset = 0;               // seconds, start of the current segment on the output timeline
   let seg = null;
   let lastKeyUs = -1e12, lastOutUs = -1e12, framesOut = 0;
   const minGapUs = maxFps ? (1e6 / maxFps) * 0.9 : 0;
-  let firstAudioMeta = a ? { decoderConfig: { codec: a.codec, numberOfChannels: a.channels, sampleRate: a.sampleRate, description: a.asc } } : null;
+  let firstAudioMeta = a0 ? { decoderConfig: { codec: a0.codec, numberOfChannels: a0.channels, sampleRate: a0.sampleRate, description: a0.asc } } : null;
   let aPtr = 0, aEnd = 0;
 
   function onFrame(frame) {
@@ -191,7 +197,7 @@ export async function exportVideo(opts) {
       if (tsUs < startUs - 500 || tsUs >= endUs) return;
       const outUs = Math.round((tsUs - startUs) + outOffset * 1e6);
       if (minGapUs && outUs - lastOutUs < minGapUs) return;
-      renderFrame(ctx, W, H, frame, v.dispW, v.dispH, v.rotation, project, resources, tsUs / 1e6);
+      renderFrame(ctx, W, H, frame, v.dispW, v.dispH, v.rotation, project, resources, outUs / 1e6);
       const vf = new VideoFrame(canvas, { timestamp: outUs, duration: frame.duration || undefined });
       const key = outUs - lastKeyUs >= 2e6;
       if (key) lastKeyUs = outUs;
@@ -233,6 +239,12 @@ export async function exportVideo(opts) {
 
   async function runSegment(sg) {
     seg = sg;
+    const sp = sg.probe || probe;
+    v = sp.video;
+    a = a0 ? sp.audio : null;
+    readVideo = readerFor(vReaders, sp.file);
+    readAudio = readerFor(aReaders, sp.file);
+    if (sp !== curProbe) { curProbe = sp; decoder.configure(decCfgOf(sp)); }
     const ts = v.timescale;
     const startTs = sg.s * ts, endTs = sg.e * ts;
     const offTs = v.offset * ts;

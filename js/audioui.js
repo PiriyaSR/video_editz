@@ -1,6 +1,5 @@
 // The "Audio" tab: sound settings, inserted voices/music, voice-over recording, live preview.
 import { fmtTime, parseTime } from './captions.js';
-import { srcToOut, nextKeepStart, keepSegments, keptDuration } from './timeline.js';
 import { SR, renderToBuffer, audioChannels } from './audio.js';
 
 const uid = () => Math.random().toString(36).slice(2, 9);
@@ -32,7 +31,7 @@ const delBlob = id => idb('readwrite', s => s.delete(id));
 export const wetFor = au => (au.strength === 'gentle' ? 0.6 : 1);
 
 export function createAudioUI(api) {
-  const { $, P, vid, state, changed } = api;
+  const { $, P, vid, state, changed, getSegments } = api;
   const bufs = new Map();     // clip id -> decoded AudioBuffer (48 kHz)
   const missing = new Set();  // clip ids whose audio data could not be found
   let ac = null, playing = [], rec = null, lastVol = -1;
@@ -46,17 +45,9 @@ export function createAudioUI(api) {
   }
 
   // ----- timeline helpers -----
-  function outStartOf(c) {
-    const segs = state.segs;
-    const n = nextKeepStart(segs, c.start);
-    return n === null ? null : srcToOut(segs, n);
-  }
-  function outPos(t) {
-    const segs = state.segs;
-    let o = srcToOut(segs, t);
-    if (o === null) { const n = nextKeepStart(segs, t); o = n === null ? null : srcToOut(segs, n); }
-    return o;
-  }
+  // everything is in timeline seconds now: a voice starts where its start time says
+  const outStartOf = c => (c.start < state.duration ? c.start : null);
+  const outPos = t => t;
 
   // ----- live preview of inserted voices while the video plays -----
   function stopPreview() {
@@ -229,18 +220,19 @@ export function createAudioUI(api) {
   // ----- listen to the cleaned sound (15 s from the current position) -----
   async function listen() {
     const msg = $('audListenMsg');
-    if (!state.file || !state.probe || !state.probe.ok || !state.probe.audio) { msg.textContent = 'Open an MP4 video that has sound first.'; return; }
+    if (!state.file || !state.probe || !state.probe.ok) { msg.textContent = 'Open an MP4 video that has sound first.'; return; }
     const au = P().audio;
     vid.pause(); stopPreview();
     const t = vid.currentTime;
-    const segs = keepSegments(Math.max(t, P().trim.in), Math.min(t + 15, P().trim.out), P().cuts);
-    const total = keptDuration(segs);
+    const segs = getSegments(t, Math.min(t + 15, state.duration));
+    const total = segs.reduce((a, x) => a + (x.e - x.s), 0);
+    if (segs.some(x => !x.probe || !x.probe.ok)) { msg.textContent = 'The video files are still being read, or one is not open. Try again in a moment.'; return; }
     if (!total) { msg.textContent = 'Move the video to a part you are keeping, then try again.'; return; }
     msg.textContent = 'Cleaning 15 seconds…';
     try {
-      const nch = audioChannels(state.probe, false);
+      const nch = audioChannels(segs, false);
       const t0 = performance.now();
-      const r = await renderToBuffer({ probe: state.probe, segments: segs, total, nch, settings: { clean: au.clean, wet: wetFor(au), level: au.level, origGain: 1 }, overlays: [] });
+      const r = await renderToBuffer({ probe: segs[0].probe, segments: segs, total, nch, settings: { clean: au.clean, wet: wetFor(au), level: au.level, origGain: 1 }, overlays: [] });
       const ctx = getAC();
       if (ctx.state === 'suspended') await ctx.resume();
       const buf = ctx.createBuffer(nch, r.len, SR);
@@ -301,8 +293,7 @@ export function createAudioUI(api) {
     for (const c of P().audio.clips) {
       const b = bufs.get(c.id);
       if (!b) continue;
-      const n = nextKeepStart(segs, c.start);
-      const s = n === null ? null : srcToOut(segs, n);
+      const s = c.start < segs.reduce((x, g) => x + (g.e - g.s), 0) ? c.start : null;
       if (s === null) continue;
       out.push({ buffer: b, outStart: s, gain: c.gain, orig: c.orig, clean: c.clean });
     }

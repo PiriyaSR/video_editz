@@ -106,3 +106,15 @@ h4{margin:16px 0 4px;font-size:13px;color:var(--muted);text-transform:uppercase;
 .clip .head .nm{flex:1}
 .warnline{color:var(--warn)}
 button.recording{background:#b3261e;border-color:#e5484d;color:#fff}
+
+.srcvid{position:fixed;left:-9999px;top:0;width:320px;height:180px}
+#tl{position:relative;height:54px;background:#0006;border-radius:8px;overflow:hidden;margin-top:6px;cursor:pointer}
+.clipblk{position:absolute;top:4px;bottom:4px;border-radius:6px;padding:3px 6px;font-size:11px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border:1px solid #000a;box-sizing:border-box;color:#fff;text-shadow:0 1px 2px #000a}
+.clipblk.c0{background:#2563eb}.clipblk.c1{background:#0f9d6e}.clipblk.c2{background:#b7791f}.clipblk.c3{background:#a23ea2}.clipblk.c4{background:#c2410c}
+.clipblk.sel{outline:2px solid #fff;outline-offset:-2px}
+.clipblk.miss{background-image:repeating-linear-gradient(45deg,#0006 0 6px,#0000 6px 12px);border-color:var(--danger)}
+#playhead{position:absolute;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 0 1px #000a;pointer-events:none;z-index:3}
+.pend{position:absolute;top:0;bottom:0;width:3px;background:var(--warn);z-index:2;pointer-events:none}
+.missing:empty{display:none}
+.missing .mrow{display:flex;gap:8px;align-items:center;margin-top:6px;padding:6px 8px;border:1px solid var(--danger);border-radius:8px;background:#e5484d1a;font-size:12px}
+.note{margin-top:6px;font-size:12px;color:var(--warn)}
