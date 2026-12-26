@@ -513,6 +513,34 @@ function bindCards() {
     commit(r.clips, { seek: K.layout(r.clips)[r.at].start, label: 'Added title card' });
     setChip('Title card added. Change it below, or in the card box.', 'ok');
   };
+  // change many cards at once (one undoable step)
+  const bulk = (mapFn, label, setMsg) => {
+    if (!state.file) { note('Open a project first.'); return; }
+    const scope = $('bulkScope').value, T = player.currentTime, lay = K.layout(P().clips);
+    let n = 0, skipped = 0;
+    const out = P().clips.map((c, i) => {
+      if (!isCard(c)) return c;
+      const isSlide = c.card.bg.kind === 'image';
+      const pos = lay[i].start;
+      const hit = scope === 'cards' || (isSlide && (scope === 'slides' || (scope === 'after' && pos >= T - 0.01) || (scope === 'before' && pos < T - 0.01)));
+      if (!hit) return c;
+      const r = mapFn(c);
+      if (!r) { skipped++; return c; }
+      n++;
+      return r;
+    });
+    if (!n) { $('bulkMsg').textContent = skipped ? 'Those cards were split, so change them one by one.' : 'No matching cards found.'; return; }
+    commit(out, { label: `${label} (${n})`, seek: T });
+    $('bulkMsg').textContent = `Changed ${n} card${n > 1 ? 's' : ''}.` + (skipped ? ` ${skipped} split card(s) were skipped.` : '');
+  };
+  $('bulkTime').onclick = () => {
+    const d = clamp(Number($('bulkSecs').value) || 5, 0.5, 600);
+    bulk(c => ((c.in === 0 && Math.abs(c.out - c.card.dur) < 0.001 && sameGrp(c).length === 1) ? { ...c, out: d, card: { ...c.card, dur: d } } : null), `Set time to ${d} s`);
+  };
+  $('bulkLook').onclick = () => {
+    const zoom = $('ssZoom').value, fade = Number($('ssFade').value), fit = $('ssFit').value;
+    bulk(c => (c.card.bg.kind === 'image' ? { ...c, card: { ...c.card, zoom, fadeIn: fade, fadeOut: fade, bg: { ...c.card.bg, fit } } } : c), 'Applied zoom, fade and fit');
+  };
   $('ssAdd').onclick = () => { if (state.file) $('ssInput').click(); else note('Open a video first.'); };
   $('ssInput').onchange = async e => {
     const files = [...e.target.files]; e.target.value = '';

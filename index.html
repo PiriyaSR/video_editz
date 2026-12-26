@@ -248,6 +248,23 @@
       <div class="row wrap"><button id="ssAdd" class="primary">＋ Add pictures here…</button></div>
       <input type="file" id="ssInput" accept="image/*" multiple hidden>
 
+      <h4>Change many at once</h4>
+      <p class="muted small">Change the time (or the look) of several slides in one go. Undo brings the old values back.</p>
+      <div class="row wrap">
+        <label>Apply to <select id="bulkScope">
+          <option value="slides">all picture slides</option>
+          <option value="cards">all cards (title cards and slides)</option>
+          <option value="after">picture slides from the playhead on</option>
+          <option value="before">picture slides before the playhead</option>
+        </select></label>
+        <label>Seconds each <input id="bulkSecs" type="number" min="0.5" max="600" step="0.5" value="5" style="width:70px"></label>
+      </div>
+      <div class="row wrap">
+        <button id="bulkTime" class="primary">Set the time</button>
+        <button id="bulkLook" title="Uses the Show / Slow zoom / Fade each slide choices in the slideshow section above">Apply zoom, fade and fit from above</button>
+      </div>
+      <div id="bulkMsg" class="muted small"></div>
+
       <h4>Selected card</h4>
       <p id="cdNone" class="muted small">Move the playhead onto a card (a purple block on the timeline) to change it.</p>
       <div id="cdEd" hidden>
