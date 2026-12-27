@@ -10,6 +10,7 @@ import { drawCard, newCard } from './cards.js';
 import { images, importImageFile, ensureImage } from './images.js';
 import * as OV from './overlays.js';
 import * as M from './marks.js';
+import * as TR from './trans.js';
 import { prepareOverlays, audioChannels, exportAudioOnly, pickAudioCodec, SR } from './audio.js';
 
 const $ = id => document.getElementById(id);
@@ -58,6 +59,7 @@ function defaultProject(duration) {
       enabled: true, script: '', cues: [],
       style: { size: 5.2, pos: 'bottom', margin: 6, color: '#ffffff', bgOpacity: 0.55, font: 'Nirmala UI', bold: true, outline: false },
     },
+    endFade: null, // { type, dur }: the video fades out at its end
     overlays: [], // pictures / memes / GIFs and the inset video, see overlays.js
     audio: { origVol: 1, mute: false, clean: false, strength: 'strong', level: false, clips: [] },
     export: { quality: 'standard', maxFps: '0', audio: true, disk: true },
@@ -173,6 +175,7 @@ function recalc() {
     : `${p.clips.length} clip${p.clips.length === 1 ? '' : 's'} · ${nSrc} video${nSrc === 1 ? '' : 's'}`;
   $('editedLabel').textContent = state.file ? `Edited length ${fmtTime(state.duration, false)}` : '';
   renderOverlays();
+  refreshTrUI();
   layoutCanvas();
   updateExportInfo();
   state.dirty = true;
@@ -478,6 +481,18 @@ function drawSelection() {
 }
 
 const cardCv = document.createElement('canvas'), cardCtx = cardCv.getContext('2d');
+const nextCv = document.createElement('canvas'), nextCtx = nextCv.getContext('2d');
+function trNow(t, W, H) {
+  if (!state.file) return null;
+  const tr = TR.transitionAt(P(), t);
+  if (tr && tr.type === 'dissolve') {
+    if (nextCv.width !== W || nextCv.height !== H) { nextCv.width = W; nextCv.height = H; }
+    const n = tr.next;
+    drawCard(nextCtx, W, H, n.card, n.in / Math.max(0.001, n.card.dur || (n.out - n.in)), images);
+    tr.nextCv = nextCv;
+  }
+  return tr;
+}
 function draw() {
   const W = canvas.width, H = canvas.height;
   const t = state.file ? player.currentTime : 0;
@@ -486,11 +501,11 @@ function draw() {
     if (cardCv.width !== W || cardCv.height !== H) { cardCv.width = W; cardCv.height = H; }
     drawCard(cardCtx, W, H, cur.card, (cur.in + Math.max(0, t - player.starts[player.idx])) / Math.max(0.001, cur.card.dur || (cur.out - cur.in)), images);
     const ov = overlaysNow(t);
-    renderFrame(ctx, W, H, cardCv, W, H, 0, P(), resources, t, ov);
+    renderFrame(ctx, W, H, cardCv, W, H, 0, P(), resources, t, ov, trNow(t, W, H));
   } else {
     const fr = state.file ? player.frame() : null;
     const ov = overlaysNow(t);
-    renderFrame(ctx, W, H, fr ? fr.el : null, fr ? fr.w : 16, fr ? fr.h : 9, 0, P(), resources, t, ov);
+    renderFrame(ctx, W, H, fr ? fr.el : null, fr ? fr.w : 16, fr ? fr.h : 9, 0, P(), resources, t, ov, trNow(t, W, H));
   }
   state.zt = M.zoomTransform(P(), t, W, H);
   drawSelection();
@@ -507,6 +522,7 @@ function updateTransport(t) {
   if (sel !== state.lastSel) {
     state.lastSel = sel;
     refreshCardEditor();
+    refreshTrUI();
     document.querySelectorAll('#tl .clipblk').forEach((el, i) => el.classList.toggle('sel', i === sel));
   }
   const idx = P().captions.cues.findIndex(c => t >= c.start && t < c.end);
@@ -726,6 +742,87 @@ function bindOverlays() {
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
 }
+// ---- transitions and looks ----
+function trClip() { const i = curIdx(); return i >= 0 ? { i, c: P().clips[i] } : null; }
+function refreshTrUI() {
+  if (!$('trType')) return;
+  const h = state.file ? trClip() : null, p = P();
+  const info = $('trInfo');
+  if (!h) { info.textContent = 'Open a video first.'; return; }
+  const lay = K.layout(p.clips)[h.i];
+  const nm = isCard(h.c) ? (h.c.card.bg.kind === 'image' ? 'picture slide' : 'title card') : srcName(h.c.src);
+  info.textContent = `Clip ${h.i + 1} of ${p.clips.length} (${nm}) starts at ${fmtTime(lay.start, false)}. A transition here plays across the cut before it${h.i === 0 ? ' — this is the first clip, so it fades in at the start' : ''}.`;
+  const tin = h.c.tin || { type: 'none', dur: 0.8 };
+  if (document.activeElement !== $('trType')) $('trType').value = tin.type || 'none';
+  if (document.activeElement !== $('trDur')) $('trDur').value = tin.dur || 0.8;
+  $('trDurV').textContent = (+$('trDur').value).toFixed(1) + ' s';
+  $('trNote').textContent = tin.type === 'dissolve' ? (isCard(h.c) ? '' : 'A crossfade only works into a title card or slide; here it will fade through black instead.') : '';
+  const ef = p.endFade || { type: 'none', dur: 1 };
+  $('efType').value = ef.type; $('efDur').value = ef.dur; $('efDurV').textContent = (+ef.dur).toFixed(1) + ' s';
+  const fx = h.c.fx || {};
+  $('fxPreset').value = fx.preset || 'none';
+  $('fxBright').value = fx.bright ?? 100; $('fxContrast').value = fx.contrast ?? 100; $('fxSat').value = fx.sat ?? 100; $('fxBlur').value = fx.blur ?? 0;
+}
+function bindTransitions() {
+  Object.entries(TR.TRANSITIONS).forEach(([k, v]) => $('trType').add(new Option(v, k)));
+  Object.entries(TR.PRESETS).forEach(([k, v]) => $('fxPreset').add(new Option(v.label, k)));
+  const withClip = (fn, label) => {
+    if (!state.file) return;
+    const h = trClip(); if (!h) return;
+    const clips = P().clips.map((c, i) => (i === h.i ? fn({ ...c }) : c));
+    commit(clips, { seek: player.currentTime, label });
+    refreshTrUI();
+  };
+  const setTin = () => withClip(c => {
+    const type = $('trType').value, dur = +$('trDur').value;
+    if (type === 'none') delete c.tin; else c.tin = { type, dur };
+    return c;
+  }, 'Transition');
+  $('trType').onchange = setTin;
+  $('trDur').oninput = () => { $('trDurV').textContent = (+$('trDur').value).toFixed(1) + ' s'; };
+  $('trDur').onchange = () => { if ($('trType').value !== 'none') setTin(); };
+  $('trPreview').onclick = () => {
+    const h = trClip(); if (!h) return;
+    const lay = K.layout(P().clips)[h.i];
+    player.seek(Math.max(0, lay.start - 1.5)); player.play();
+  };
+  $('trAll').onclick = () => {
+    if (!state.file || $('trType').value === 'none') return;
+    const type = $('trType').value, dur = +$('trDur').value;
+    commit(P().clips.map((c, i) => (i === 0 ? c : { ...c, tin: { type, dur } })), { seek: player.currentTime, label: 'Transition on every cut' });
+    refreshTrUI();
+  };
+  $('trClear').onclick = () => {
+    if (!state.file) return;
+    withStepClips(c => { const { tin, ...r } = c; return r; }, 'Removed all transitions');
+  };
+  const efSet = () => { const type = $('efType').value; P().endFade = type === 'none' ? null : { type, dur: +$('efDur').value }; $('efDurV').textContent = (+$('efDur').value).toFixed(1) + ' s'; changed(); };
+  $('efType').onchange = () => withStep('End fade', efSet);
+  $('efDur').oninput = efSet;
+  // looks
+  $('fxPreset').onchange = () => {
+    const k = $('fxPreset').value;
+    withClip(c => { if (k === 'none') delete c.fx; else { const { label, ...v } = TR.PRESETS[k]; c.fx = { preset: k, ...v }; } return c; }, 'Look: ' + TR.PRESETS[k].label);
+  };
+  const slide = (id, key) => $(id).addEventListener('input', () => {
+    const h = trClip(); if (!h) return;
+    h.c.fx = { ...(h.c.fx || {}), preset: 'custom', [key]: +$(id).value };
+    $('fxPreset').value = 'none'; changed();
+  });
+  slide('fxBright', 'bright'); slide('fxContrast', 'contrast'); slide('fxSat', 'sat'); slide('fxBlur', 'blur');
+  $('fxReset').onclick = () => withClip(c => { delete c.fx; return c; }, 'Reset look');
+  $('fxAll').onclick = () => {
+    const h = trClip(); if (!h) return;
+    const fx = h.c.fx ? JSON.stringify(h.c.fx) : null;
+    commit(P().clips.map(c => { const n = { ...c }; if (fx) n.fx = JSON.parse(fx); else delete n.fx; return n; }), { seek: player.currentTime, label: 'Look on every clip' });
+    refreshTrUI();
+  };
+}
+function withStepClips(fn, label) {
+  commit(P().clips.map(c => fn({ ...c })), { seek: player.currentTime, label });
+  refreshTrUI();
+}
+
 // ---- highlight tools ----
 function bindMarks() {
   const tools = document.querySelectorAll('#hlTools [data-tool]');
@@ -739,6 +836,9 @@ function bindMarks() {
     state.tool = t || null;
     tools.forEach(b => b.classList.toggle('active', b.dataset.tool === t));
     $('hlHint').textContent = t ? hints[t] + ' It appears at the playhead.' : 'Pick a tool above, then drag on the preview.';
+    if (t) setChip(`Drawing tool: ${M.NAMES[t]}. ${hints[t]} (Esc to stop)`, 'ok');
+    else if (state.drawChip) setChip('Drawing stopped. Drag a drawing in the preview to move it.', '');
+    state.drawChip = !!t;
     canvas.style.cursor = t ? 'crosshair' : '';
   };
   tools.forEach(b => b.onclick = () => { if (!state.file) { $('hlHint').textContent = 'Open a video (or start a slideshow) first.'; return; } setTool(state.tool === b.dataset.tool ? null : b.dataset.tool); });
@@ -747,6 +847,10 @@ function bindMarks() {
   const num = (id, d) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : d; };
   let cur = null;
   const pos = ev => { const r = canvas.getBoundingClientRect(); const z = state.zt || { s: 1, tx: 0, ty: 0 }; return [clamp(((ev.clientX - r.left) * canvas.width / r.width - z.tx) / z.s / canvas.width, 0, 1), clamp(((ev.clientY - r.top) * canvas.height / r.height - z.ty) / z.s / canvas.height, 0, 1)]; };
+  // keep the browser from selecting text or starting its own drag while drawing / moving
+  canvas.draggable = false;
+  ['dragstart', 'selectstart'].forEach(n => canvas.addEventListener(n, e => e.preventDefault()));
+  canvas.addEventListener('mousedown', e => { if (state.file) e.preventDefault(); });
   canvas.addEventListener('pointerdown', ev => {
     if (!state.tool || !state.file || ev.button > 0) return;
     ev.preventDefault();
@@ -895,7 +999,7 @@ function bindCards() {
 
 function snapshot() {
   const p = P();
-  return JSON.stringify({ clips: p.clips, cues: p.captions.cues, aud: p.audio.clips, ov: p.overlays, sources: p.sources });
+  return JSON.stringify({ clips: p.clips, cues: p.captions.cues, aud: p.audio.clips, ov: p.overlays, ef: p.endFade, sources: p.sources });
 }
 
 // ---- history: every timeline edit is a step you can jump back to; checkpoints are named steps ----
@@ -956,7 +1060,7 @@ function renderHistory() {
 }
 function applySnapshot(str) {
   const d = JSON.parse(str), p = P();
-  p.clips = d.clips; p.captions.cues = d.cues; p.audio.clips = d.aud; p.overlays = d.ov || [];
+  p.clips = d.clips; p.captions.cues = d.cues; p.audio.clips = d.aud; p.overlays = d.ov || []; p.endFade = d.ef || null;
   // sources only ever grow, so keep any that were added since (their clips may come back later)
   const have = new Set(p.sources.map(x => x.id));
   d.sources.forEach(x => { if (!have.has(x.id)) p.sources.push(x); });
@@ -1705,7 +1809,7 @@ function isTyping(el) { return el && (el.tagName === 'INPUT' && el.type !== 'ran
 
 function init() {
   initFormat(); initWatermarkUI();
-  bindFormat(); bindWatermark(); bindCaptions(); bindExport(); bindTimeline(); bindCards(); bindOverlays(); bindMarks(); renderOverlays(); updateUndoButtons();
+  bindFormat(); bindWatermark(); bindCaptions(); bindExport(); bindTimeline(); bindCards(); bindOverlays(); bindMarks(); bindTransitions(); renderOverlays(); updateUndoButtons();
   applyProjectToUI();
   recalc();
   layoutCanvas();

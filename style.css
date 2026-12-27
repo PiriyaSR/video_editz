@@ -144,3 +144,4 @@ button.recording{background:#b3261e;border-color:#e5484d;color:#fff}
 .ovlist .orow .t{margin-left:auto;opacity:.7;font-size:12px}
 #ovSwaps .srow{display:flex;gap:8px;align-items:center;padding:2px 0;font-size:13px}
 #hlTools button.active{background:#2563eb;border-color:#60a5fa;color:#fff}
+#preview,#canvasWrap{user-select:none;-webkit-user-select:none;-webkit-user-drag:none}
