@@ -47,6 +47,8 @@ export function frameOverlays(project, t, getPip, images) {
     if (o.type === 'pip') {
       const f = getPip(o);
       if (f) out.push({ kind: 'pip', o, src: f.src, sw: f.w, sh: f.h, rot: f.rot || 0, s: swapAmount(o, t) });
+    } else if (o.type !== 'image') {
+      out.push({ kind: 'mark', o, k: t - o.start });
     } else {
       const im = pickImage(images, o, t);
       if (im) out.push({ kind: 'img', o, im, k: t - o.start });

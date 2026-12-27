@@ -9,6 +9,7 @@ import { createPack, histGet, histPut } from './pack.js';
 import { drawCard, newCard } from './cards.js';
 import { images, importImageFile, ensureImage } from './images.js';
 import * as OV from './overlays.js';
+import * as M from './marks.js';
 import { prepareOverlays, audioChannels, exportAudioOnly, pickAudioCodec, SR } from './audio.js';
 
 const $ = id => document.getElementById(id);
@@ -491,6 +492,7 @@ function draw() {
     const ov = overlaysNow(t);
     renderFrame(ctx, W, H, fr ? fr.el : null, fr ? fr.w : 16, fr ? fr.h : 9, 0, P(), resources, t, ov);
   }
+  state.zt = M.zoomTransform(P(), t, W, H);
   drawSelection();
   if (P().format.guides) drawGuides(W, H);
   updateTransport(t);
@@ -584,26 +586,43 @@ function withStep(label, fn) {
 function renderOverlays() {
   const list = $('ovList');
   if (!list) return;
-  list.textContent = '';
-  const ovs = [...P().overlays].sort((a, b) => a.start - b.start);
-  if (!ovs.length) { const m = document.createElement('p'); m.className = 'muted small'; m.textContent = 'Nothing added yet.'; list.appendChild(m); }
-  ovs.forEach(o => {
-    const r = document.createElement('div');
-    r.className = 'orow' + (o.id === state.selOv ? ' sel' : '');
-    const a = document.createElement('span'), b = document.createElement('span'), c = document.createElement('span');
-    a.textContent = o.type === 'pip' ? '🎞' : '🖼'; b.textContent = o.name; c.className = 't';
-    c.textContent = `${fmtTime(o.start, false)} – ${fmtTime(o.start + o.len, false)}`;
-    r.append(a, b, c);
-    r.onclick = () => { state.selOv = o.id; player.pause(); player.seek(clamp(o.start + 0.05, 0, state.duration)); renderOverlays(); state.dirty = true; };
-    list.appendChild(r);
-  });
-  const o = ovById(state.selOv);
-  if (!o) state.selOv = null;
-  $('ovEditor').hidden = !o;
+  const sel = ovById(state.selOv);
+  if (!sel) state.selOv = null;
+  const fill = (box, items, icon) => {
+    box.textContent = '';
+    if (!items.length) { const m = document.createElement('p'); m.className = 'muted small'; m.textContent = 'Nothing added yet.'; box.appendChild(m); }
+    items.sort((a, b) => a.start - b.start).forEach(o => {
+      const r = document.createElement('div');
+      r.className = 'orow' + (o.id === state.selOv ? ' sel' : '');
+      const a = document.createElement('span'), b = document.createElement('span'), c = document.createElement('span');
+      a.textContent = icon(o); b.textContent = o.name; c.className = 't';
+      c.textContent = `${fmtTime(o.start, false)} – ${fmtTime(o.start + o.len, false)}`;
+      r.append(a, b, c);
+      r.onclick = () => { state.selOv = o.id; player.pause(); player.seek(clamp(o.start + 0.05, 0, state.duration)); renderOverlays(); state.dirty = true; };
+      box.appendChild(r);
+    });
+  };
+  const all = P().overlays;
+  fill(list, all.filter(o => !M.isMark(o)), o => (o.type === 'pip' ? '🎞' : '🖼'));
+  fill($('hlList'), all.filter(M.isMark), o => MARK_ICON[o.type]);
+  const o = sel;
+  $('ovEditor').hidden = !o || M.isMark(o);
+  $('hlEditor').hidden = !o || !M.isMark(o);
   if (!o) return;
+  const setv = (id, v) => { const e = $(id); if (document.activeElement !== e) e.value = v; };
+  if (M.isMark(o)) {
+    $('hsName').textContent = o.name;
+    document.querySelectorAll('[data-hsfor]').forEach(n => { n.hidden = !n.dataset.hsfor.split(' ').includes(o.type); });
+    setv('hsStart', o.start.toFixed(2)); setv('hsLen', o.len.toFixed(2));
+    setv('hsColor', o.color); setv('hsWidth', o.width); setv('hsOpacity', Math.round((o.opacity ?? 1) * 100));
+    $('hsBlink').checked = !!o.blink; $('hsFill').checked = !!o.fill;
+    if (o.type === 'zoom') setv('hsScale', o.scale);
+    if (o.type === 'sticker') setv('hsSize', Math.round(o.size * 100));
+    if (o.type === 'spot') { setv('hsDim', Math.round((o.dim ?? 0.65) * 100)); setv('hsSpotShape', o.shape); }
+    return;
+  }
   $('ovName').textContent = o.name;
   document.querySelectorAll('[data-ovfor]').forEach(n => { n.hidden = n.dataset.ovfor !== o.type; });
-  const setv = (id, v) => { const e = $(id); if (document.activeElement !== e) e.value = v; };
   setv('ovStart', o.start.toFixed(2)); setv('ovLen', o.len.toFixed(2));
   setv('ovSize', Math.round(o.w * 100)); setv('ovOpacity', Math.round((o.opacity ?? 1) * 100));
   if (o.type === 'pip') {
@@ -618,6 +637,7 @@ function renderOverlays() {
     });
   } else { setv('ovRot', Math.round(o.rot || 0)); setv('ovAnim', o.anim); }
 }
+const MARK_ICON = { arrow: '➜', pen: '✏', box: '▭', oval: '◯', spot: '🔦', ripple: '👆', sticker: '⭐', zoom: '🔍' };
 function addOverlay(o, label) {
   withStep(label, () => { P().overlays.push(o); state.selOv = o.id; });
   document.querySelector('.tabs button[data-tab=ov]').click();
@@ -680,22 +700,22 @@ function bindOverlays() {
 
   // drag in the preview
   let drag = null;
-  const pt = ev => { const r = canvas.getBoundingClientRect(); return { x: (ev.clientX - r.left) * canvas.width / r.width, y: (ev.clientY - r.top) * canvas.height / r.height }; };
+  const pt = ev => { const r = canvas.getBoundingClientRect(); const z = state.zt || { s: 1, tx: 0, ty: 0 }; return { x: ((ev.clientX - r.left) * canvas.width / r.width - z.tx) / z.s, y: ((ev.clientY - r.top) * canvas.height / r.height - z.ty) / z.s }; };
   canvas.addEventListener('pointerdown', ev => {
-    if (!state.file || !state.ovDraw || !state.ovDraw.length) return;
+    if (!state.file || state.tool || !state.ovDraw || !state.ovDraw.length) return;
     const p = pt(ev);
-    const hit = [...state.ovDraw].reverse().find(it => it.rect && it.o && p.x >= it.rect.x && p.x <= it.rect.x + it.rect.w && p.y >= it.rect.y && p.y <= it.rect.y + it.rect.h && !(it.kind === 'pip' && it.s > 0.5));
+    const hit = [...state.ovDraw].reverse().find(it => it.rect && it.o && p.x >= it.rect.x && p.x <= it.rect.x + it.rect.w && p.y >= it.rect.y && p.y <= it.rect.y + it.rect.h && !(it.kind === 'pip' && it.s > 0.5) && !(it.o.type === 'zoom' && it.o.id !== state.selOv) && !(it.o.type === 'spot' && it.o.id !== state.selOv));
     if (!hit) { if (state.selOv) { state.selOv = null; renderOverlays(); state.dirty = true; } return; }
     state.selOv = hit.o.id; renderOverlays();
-    drag = { o: hit.o, dx: p.x - hit.o.x * canvas.width, dy: p.y - hit.o.y * canvas.height, pre: snapshot(), moved: false };
+    drag = { o: hit.o, dx: p.x - (hit.o.x || 0) * canvas.width, dy: p.y - (hit.o.y || 0) * canvas.height, last: p, pre: snapshot(), moved: false };
     canvas.setPointerCapture(ev.pointerId);
     state.dirty = true;
   });
   canvas.addEventListener('pointermove', ev => {
     if (!drag) return;
     const p = pt(ev);
-    drag.o.x = clamp((p.x - drag.dx) / canvas.width, 0, 1);
-    drag.o.y = clamp((p.y - drag.dy) / canvas.height, 0, 1);
+    if (M.isMark(drag.o)) { M.moveMark(drag.o, (p.x - drag.last.x) / canvas.width, (p.y - drag.last.y) / canvas.height); drag.last = p; }
+    else { drag.o.x = clamp((p.x - drag.dx) / canvas.width, 0, 1); drag.o.y = clamp((p.y - drag.dy) / canvas.height, 0, 1); }
     drag.moved = true; changed();
   });
   const end = () => {
@@ -705,6 +725,87 @@ function bindOverlays() {
   };
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
+}
+// ---- highlight tools ----
+function bindMarks() {
+  const tools = document.querySelectorAll('#hlTools [data-tool]');
+  const hints = {
+    arrow: 'Drag from the tail to the point of the arrow.', pen: 'Hold and draw freely, like a highlighter pen.',
+    box: 'Drag a rectangle around what you want to point out.', oval: 'Drag an oval around what you want to point out.',
+    spot: 'Drag over the part to keep bright; the rest of the picture is darkened.', zoom: 'Click the centre of the area to zoom into.',
+    ripple: 'Click where the mouse click should show.', sticker: 'Click where the sticker should go.',
+  };
+  const setTool = t => {
+    state.tool = t || null;
+    tools.forEach(b => b.classList.toggle('active', b.dataset.tool === t));
+    $('hlHint').textContent = t ? hints[t] + ' It appears at the playhead.' : 'Pick a tool above, then drag on the preview.';
+    canvas.style.cursor = t ? 'crosshair' : '';
+  };
+  tools.forEach(b => b.onclick = () => { if (!state.file) { $('hlHint').textContent = 'Open a video (or start a slideshow) first.'; return; } setTool(state.tool === b.dataset.tool ? null : b.dataset.tool); });
+  $('hlStop').onclick = () => setTool(null);
+  ['arrow', 'pen', 'box', 'oval', 'spot', 'ripple', 'sticker', 'zoom'].forEach(t => { /* keep list for clarity */ });
+  const num = (id, d) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : d; };
+  let cur = null;
+  const pos = ev => { const r = canvas.getBoundingClientRect(); const z = state.zt || { s: 1, tx: 0, ty: 0 }; return [clamp(((ev.clientX - r.left) * canvas.width / r.width - z.tx) / z.s / canvas.width, 0, 1), clamp(((ev.clientY - r.top) * canvas.height / r.height - z.ty) / z.s / canvas.height, 0, 1)]; };
+  canvas.addEventListener('pointerdown', ev => {
+    if (!state.tool || !state.file || ev.button > 0) return;
+    ev.preventDefault();
+    player.pause();
+    const [x, y] = pos(ev), type = state.tool;
+    const o = M.newMark(type, player.currentTime, Math.max(0.5, num('hlLen', 3)), { color: $('hlColor').value, width: num('hlWidth', 6), blink: $('hlBlink').checked, emoji: $('hlEmoji').value, scale: num('hlZoom', 2) });
+    if (o.start >= state.duration - 0.05) o.start = Math.max(0, state.duration - o.len);
+    o.live = true;
+    if (type === 'arrow') { o.x1 = o.x2 = x; o.y1 = o.y2 = y; }
+    else if (type === 'pen') o.pts = [[x, y]];
+    else if (type === 'box' || type === 'oval' || type === 'spot') { o.x = x; o.y = y; o.w = 0; o.h = 0; }
+    else { o.x = x; o.y = y; }
+    cur = { o, x0: x, y0: y, pre: snapshot() };
+    P().overlays.push(o);
+    canvas.setPointerCapture(ev.pointerId);
+    state.dirty = true;
+  });
+  canvas.addEventListener('pointermove', ev => {
+    if (!cur) return;
+    const [x, y] = pos(ev), o = cur.o;
+    if (o.type === 'arrow') { o.x2 = x; o.y2 = y; }
+    else if (o.type === 'pen') { const l = o.pts[o.pts.length - 1]; if (Math.hypot(x - l[0], y - l[1]) > 0.003) o.pts.push([x, y]); }
+    else if (o.type === 'box' || o.type === 'oval' || o.type === 'spot') { o.x = Math.min(x, cur.x0); o.y = Math.min(y, cur.y0); o.w = Math.abs(x - cur.x0); o.h = Math.abs(y - cur.y0); }
+    else if (o.type === 'zoom' || o.type === 'ripple' || o.type === 'sticker') { o.x = x; o.y = y; }
+    state.dirty = true;
+  });
+  const end = () => {
+    if (!cur) return;
+    const c = cur; cur = null; const o = c.o;
+    delete o.live;
+    const tiny = (o.type === 'arrow' && Math.hypot(o.x2 - o.x1, o.y2 - o.y1) < 0.02)
+      || ((o.type === 'box' || o.type === 'oval' || o.type === 'spot') && (o.w < 0.01 || o.h < 0.01));
+    if (o.type === 'pen' && o.pts.length < 2) o.pts.push([o.pts[0][0] + 0.001, o.pts[0][1]]);
+    if (tiny) { P().overlays = P().overlays.filter(q => q !== o); state.dirty = true; return; }
+    state.hist.items[state.hist.pos].snap = c.pre;
+    histPush(`Added ${o.name.toLowerCase()}`);
+    state.selOv = o.id;
+    updateUndoButtons(); histSaveSoon(); changed(); renderOverlays();
+  };
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+  window.addEventListener('keydown', e => { if (e.key === 'Escape' && state.tool) setTool(null); });
+
+  // editing the selected mark
+  const live = (id, fn, ev = 'input') => $(id).addEventListener(ev, () => { const o = ovById(state.selOv); if (!o) return; fn(o, $(id)); changed(); renderOverlays(); });
+  live('hsStart', (o, e) => { o.start = Math.max(0, num('hsStart', o.start)); }, 'change');
+  live('hsLen', (o, e) => { o.len = Math.max(0.2, num('hsLen', o.len)); }, 'change');
+  live('hsColor', (o, e) => { o.color = e.value; });
+  live('hsWidth', (o, e) => { o.width = num('hsWidth', 6); });
+  live('hsOpacity', (o, e) => { o.opacity = num('hsOpacity', 100) / 100; });
+  live('hsBlink', (o, e) => { o.blink = e.checked; }, 'change');
+  live('hsFill', (o, e) => { o.fill = e.checked; }, 'change');
+  live('hsScale', (o, e) => { o.scale = clamp(num('hsScale', 2), 1.2, 6); });
+  live('hsSize', (o, e) => { o.size = num('hsSize', 7) / 100; });
+  live('hsDim', (o, e) => { o.dim = num('hsDim', 65) / 100; });
+  live('hsSpotShape', (o, e) => { o.shape = e.value; }, 'change');
+  $('hsNow').onclick = () => { const o = ovById(state.selOv); if (o) { o.start = player.currentTime; changed(); renderOverlays(); } };
+  $('hsToEnd').onclick = () => { const o = ovById(state.selOv); if (o) { o.len = Math.max(0.2, state.duration - o.start); changed(); renderOverlays(); } };
+  $('hsDel').onclick = () => { const o = ovById(state.selOv); if (o) withStep(`Deleted ${o.name.toLowerCase()}`, () => { P().overlays = P().overlays.filter(x => x !== o); state.selOv = null; }); };
 }
 // refresh the list text without rebuilding the field being typed in
 function renderOverlaysSoft() { renderOverlays(); }
@@ -1604,7 +1705,7 @@ function isTyping(el) { return el && (el.tagName === 'INPUT' && el.type !== 'ran
 
 function init() {
   initFormat(); initWatermarkUI();
-  bindFormat(); bindWatermark(); bindCaptions(); bindExport(); bindTimeline(); bindCards(); bindOverlays(); renderOverlays(); updateUndoButtons();
+  bindFormat(); bindWatermark(); bindCaptions(); bindExport(); bindTimeline(); bindCards(); bindOverlays(); bindMarks(); renderOverlays(); updateUndoButtons();
   applyProjectToUI();
   recalc();
   layoutCanvas();

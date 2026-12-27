@@ -3,6 +3,7 @@
 // so what you see is what you get. All sizes are relative to the frame size.
 import { activeCue } from './captions.js';
 import { insetRect } from './overlays.js';
+import { drawMark, zoomTransform } from './marks.js';
 
 export const PRESETS = {
   '16:9-1080': { label: 'YouTube / lecture 16:9 (1920×1080)', w: 1920, h: 1080 },
@@ -279,6 +280,8 @@ export function drawCaption(ctx, W, H, cue, st) {
 export function renderFrame(ctx, W, H, src, dispW, dispH, rot, project, resources, t, ov) {
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, W, H);
+  const zt = zoomTransform(project, t, W, H);
+  if (zt) { ctx.save(); ctx.translate(zt.tx, zt.ty); ctx.scale(zt.s, zt.s); }
   const pips = (ov || []).filter(x => x.kind === 'pip');
   const swapper = pips.find(p => p.s > 0.001);
   const full = { x: 0, y: 0, w: W, h: H };
@@ -300,8 +303,10 @@ export function renderFrame(ctx, W, H, src, dispW, dispH, rot, project, resource
     if (it.kind === 'pip') {
       it.rect = insetRect(it.o, W, H, it.sw, it.sh);
       drawLayerRect(ctx, W, it.src, it.rot, it.sw, it.sh, it.rect, 'cover', it.o.shape, it.o.border, it.o.opacity ?? 1);
-    } else drawImageItem(ctx, W, H, it);
+    } else if (it.kind === 'mark') drawMark(ctx, W, H, it);
+    else drawImageItem(ctx, W, H, it);
   }
+  if (zt) ctx.restore();
   if (project.wm.enabled && resources.wm) drawWatermark(ctx, W, H, resources.wm, resources.wmImage);
   if (project.captions.enabled) {
     drawCaption(ctx, W, H, activeCue(project.captions.cues, t), project.captions.style);

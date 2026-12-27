@@ -12,7 +12,7 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 4</span></div>
+  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 5</span></div>
   <div class="top-actions">
     <button id="btnOpen" class="primary">Open video</button>
     <span id="chip" class="chip">No video loaded</span>
@@ -82,6 +82,7 @@
       <button data-tab="aud">Audio</button>
       <button data-tab="cards">Cards</button>
       <button data-tab="ov">Overlays</button>
+      <button data-tab="hl">Highlight</button>
       <button data-tab="proj">Project</button>
       <button data-tab="exp">Export</button>
     </nav>
@@ -348,6 +349,55 @@
           <label>Appears <select id="ovAnim"><option value="pop">pops in</option><option value="fade">fades in and out</option><option value="none">no animation</option></select></label>
         </div>
         <div class="row wrap"><button id="ovDel" class="danger">Delete this</button></div>
+      </div>
+    </div>
+
+    <div class="tab" id="tab-hl" hidden>
+      <h4>Draw on the video</h4>
+      <p class="muted small">Pick a tool, then drag on the preview. Each drawing appears at the playhead and stays for the seconds you set. Press Esc to stop drawing.</p>
+      <div class="row wrap" id="hlTools">
+        <button data-tool="arrow">➜ Arrow</button><button data-tool="pen">✏ Highlighter</button>
+        <button data-tool="box">▭ Box</button><button data-tool="oval">◯ Oval</button>
+        <button data-tool="spot">🔦 Spotlight</button><button data-tool="zoom">🔍 Zoom in</button>
+        <button data-tool="ripple">👆 Click</button><button data-tool="sticker">⭐ Sticker</button>
+        <button id="hlStop">Stop drawing</button>
+      </div>
+      <div class="row wrap">
+        <label>Shows for (s) <input id="hlLen" type="number" min="0.5" step="0.5" value="3" style="width:70px"></label>
+        <label>Colour <input id="hlColor" type="color" value="#ffd400"></label>
+        <label>Line width <input id="hlWidth" type="range" min="2" max="30" value="6"></label>
+        <label><input type="checkbox" id="hlBlink"> blinking</label>
+      </div>
+      <div class="row wrap">
+        <label>Zoom amount <select id="hlZoom"><option value="1.5">1.5×</option><option value="2" selected>2×</option><option value="3">3×</option><option value="4">4×</option></select></label>
+        <label>Sticker <select id="hlEmoji"><option>⭐</option><option>❗</option><option>❓</option><option>✅</option><option>❌</option><option>👉</option><option>👍</option><option>🔥</option><option>💡</option><option>⚠️</option><option>😀</option><option>🎉</option></select></label>
+      </div>
+      <p class="muted small" id="hlHint">Pick a tool above, then drag on the preview.</p>
+      <h4>On the timeline</h4>
+      <div id="hlList" class="ovlist"></div>
+      <div id="hlEditor" hidden>
+        <h4>Selected: <span id="hsName"></span></h4>
+        <p class="muted small">Drag it in the preview to move it (when no drawing tool is chosen).</p>
+        <div class="row wrap">
+          <label>Starts at (s) <input id="hsStart" type="number" min="0" step="0.1" style="width:80px"></label>
+          <button id="hsNow">⏱ now</button>
+          <label>Lasts (s) <input id="hsLen" type="number" min="0.2" step="0.1" style="width:80px"></label>
+          <button id="hsToEnd">to the end</button>
+        </div>
+        <div class="row wrap" data-hsfor="arrow pen box oval ripple sticker">
+          <label>Colour <input id="hsColor" type="color"></label>
+          <label>Width <input id="hsWidth" type="range" min="2" max="40"></label>
+          <label>Opacity <input id="hsOpacity" type="range" min="10" max="100"></label>
+        </div>
+        <div class="row wrap" data-hsfor="arrow pen box oval"><label><input type="checkbox" id="hsBlink"> blinking</label></div>
+        <div class="row wrap" data-hsfor="box oval"><label><input type="checkbox" id="hsFill"> tinted inside</label></div>
+        <div class="row wrap" data-hsfor="zoom"><label>Zoom amount <input id="hsScale" type="number" min="1.2" max="6" step="0.1" style="width:70px"></label></div>
+        <div class="row wrap" data-hsfor="sticker"><label>Size <input id="hsSize" type="range" min="3" max="30"></label></div>
+        <div class="row wrap" data-hsfor="spot">
+          <label>Darkness <input id="hsDim" type="range" min="10" max="95"></label>
+          <label>Shape <select id="hsSpotShape"><option value="oval">oval</option><option value="rect">rectangle</option></select></label>
+        </div>
+        <div class="row wrap"><button id="hsDel" class="danger">Delete this</button></div>
       </div>
     </div>
 
