@@ -4,7 +4,7 @@ import { getBlob, putBlob } from './audioui.js';
 import { getImageBlob, putImageBlob, extOfBlob } from './images.js';
 
 const APP = 'lecture-video-editor';
-const MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', wav: 'audio/wav', m4a: 'audio/mp4', mp3: 'audio/mpeg', webm: 'audio/webm' };
+const MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', wav: 'audio/wav', m4a: 'audio/mp4', mp3: 'audio/mpeg', webm: 'audio/webm' };
 const mimeOf = name => MIME[(name.split('.').pop() || '').toLowerCase()] || '';
 // pictures used by cards: find their ids in any saved text (projects, history) and fetch them
 const imgIdsIn = text => { const ids = new Set(); for (const m of String(text).matchAll(/imgId\\*"\s*:\s*\\*"([A-Za-z0-9]+)/g)) ids.add(m[1]); return ids; };
@@ -146,6 +146,7 @@ export function createPack(api) {
     const p = P();
     const usedIds = new Set(p.clips.map(c => c.src));
     usedIds.add('s0');
+    (p.overlays || []).forEach(o => { if (o.type === 'pip') usedIds.add(o.src); });
     const miss = withVideos ? p.sources.filter(x => usedIds.has(x.id) && !state.sources.has(x.id)) : [];
     if (miss.length) { api.pkgMessage('err', `These videos are not open yet: ${miss.map(m => '“' + m.name + '”').join(', ')}. Use “Open it again” under the timeline, then save.`); return; }
     const vids = p.sources.filter(x => usedIds.has(x.id));

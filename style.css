@@ -137,3 +137,9 @@ button.recording{background:#b3261e;border-color:#e5484d;color:#fff}
 #tab-cards input[type=color]{height:30px;width:46px;padding:0}
 .dz-or{margin:10px 0 6px;color:var(--muted)}
 .recent{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+
+.ovlist .orow{display:flex;gap:8px;align-items:center;padding:5px 8px;border-radius:6px;cursor:pointer;border:1px solid transparent}
+.ovlist .orow:hover{background:rgba(255,255,255,.06)}
+.ovlist .orow.sel{border-color:#4da3ff;background:rgba(77,163,255,.12)}
+.ovlist .orow .t{margin-left:auto;opacity:.7;font-size:12px}
+#ovSwaps .srow{display:flex;gap:8px;align-items:center;padding:2px 0;font-size:13px}

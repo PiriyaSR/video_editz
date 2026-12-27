@@ -5,6 +5,7 @@ import { Muxer, ArrayBufferTarget, FileSystemWritableFileStreamTarget } from '..
 import { renderFrame } from './render.js';
 import { drawCard } from './cards.js';
 import { makeReader, pickAudioCodec, encodeAudioTrack, SR } from './audio.js';
+import { frameOverlays, isActive } from './overlays.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -103,12 +104,70 @@ function editOffset(trak, timescale) {
   } catch (err) { return 0; }
 }
 
+// ---------- inset video (picture-in-picture) reader ----------
+// Decodes one extra video file in step with the export and hands out the frame that belongs to a source time.
+// Times asked for must only go forward (a jump back simply starts again from the nearest key frame).
+class PipFeed {
+  constructor(probe, onError) {
+    this.p = probe; this.v = probe.video; this.q = []; this.ptr = 0; this.last = -1; this.eof = false;
+    this.read = makeReader(probe.file); this.onError = onError;
+    this.order = null;
+    this.dec = new VideoDecoder({ output: f => this.q.push(f), error: e => onError(e) });
+    this.dec.configure({ codec: this.v.codec, codedWidth: this.v.codedW, codedHeight: this.v.codedH, description: this.v.description });
+    this.duration = this.v.duration;
+  }
+  timeOf(f) { return f.timestamp / 1e6 - this.v.offset; }
+  _clear() { for (const f of this.q) { try { f.close(); } catch (e) { /* ignore */ } } this.q = []; }
+  async _restart(t) {
+    const S = this.v.samples, ts = this.v.timescale, offTs = this.v.offset * ts, target = t * ts;
+    // the last sample (display order) at or before t, then back up to a key frame
+    let best = -1, bc = -Infinity;
+    for (let i = 0; i < S.length; i++) { const c = S[i].cts - offTs; if (c <= target + 1 && c > bc) { bc = c; best = i; } }
+    if (best < 0) best = 0;
+    while (best > 0 && !S[best].is_sync) best--;
+    try { await this.dec.flush(); } catch (e) { /* ignore */ }
+    this._clear();
+    this.dec.reset();
+    this.dec.configure({ codec: this.v.codec, codedWidth: this.v.codedW, codedHeight: this.v.codedH, description: this.v.description });
+    this.ptr = best; this.eof = false;
+  }
+  async frameAt(t) {
+    if (this.last < 0 || t < this.last - 0.3) await this._restart(t);
+    this.last = t;
+    const S = this.v.samples, ts = this.v.timescale;
+    for (;;) {
+      if (this.q.length && this.timeOf(this.q[this.q.length - 1]) > t) break; // we have a frame past the wanted time
+      if (this.ptr >= S.length) {
+        if (!this.eof) { await this.dec.flush(); this.eof = true; continue; }
+        break;
+      }
+      let n = 0;
+      while (this.ptr < S.length && n < 6 && this.dec.decodeQueueSize < 12) {
+        const s = S[this.ptr++];
+        const data = await this.read(s.offset, s.size);
+        this.dec.decode(new EncodedVideoChunk({
+          type: s.is_sync ? 'key' : 'delta', timestamp: Math.round(s.cts * 1e6 / ts),
+          duration: Math.round(s.duration * 1e6 / ts), data: data.slice(),
+        }));
+        n++;
+      }
+      await sleep(1);
+    }
+    // keep only the newest frame that is not after t (and anything newer)
+    let k = -1;
+    for (let i = 0; i < this.q.length; i++) if (this.timeOf(this.q[i]) <= t + 0.0005) k = i;
+    if (k > 0) for (const f of this.q.splice(0, k)) f.close();
+    return this.q[0] || null;
+  }
+  close() { try { this._clear(); this.dec.close(); } catch (e) { /* ignore */ } }
+}
+
 // ---------- the export ----------
 
 export async function exportVideo(opts) {
   const {
     probe, segments, W, H, project, resources,
-    bitrate, maxFps, keepAudio, target, fileHandle, onProgress, onStage, signal, audioPlan, cardImages,
+    bitrate, maxFps, keepAudio, target, fileHandle, onProgress, onStage, signal, audioPlan, cardImages, pipProbes,
   } = opts;
   let v = probe ? probe.video : null; // probe is null when the project has only title cards / pictures
   const plan = audioPlan || { mode: keepAudio ? 'copy' : 'none' };
@@ -174,6 +233,31 @@ export async function exportVideo(opts) {
   });
   encoder.configure(encCfg);
 
+  // inset videos
+  const feeds = new Map();
+  const closeFeeds = () => { for (const f of feeds.values()) f.close(); feeds.clear(); };
+  for (const o of project.overlays || []) {
+    if (o.type !== 'pip' || o.start >= segments.reduce((q, x) => q + (x.e - x.s), 0)) continue;
+    const pr = pipProbes && pipProbes.get(o.src);
+    if (!pr || !pr.ok) continue;
+    const sup = await VideoDecoder.isConfigSupported({ codec: pr.video.codec, codedWidth: pr.video.codedW, codedHeight: pr.video.codedH, description: pr.video.description }).catch(() => ({ supported: false }));
+    if (!sup.supported) throw new Error(`This computer cannot decode the inset video "${pr.file.name}" (${pr.video.codec}).`);
+    feeds.set(o.id, new PipFeed(pr, e => { failure = failure || e; }));
+  }
+  const hasPip = feeds.size > 0;
+  const overlaysSync = T => frameOverlays(project, T, () => null, cardImages || new Map());
+  async function overlaysFor(T) {
+    const got = new Map();
+    for (const o of project.overlays || []) {
+      const fd = feeds.get(o.id);
+      if (!fd || !isActive(o, T)) continue;
+      const f = await fd.frameAt(Math.max(0, Math.min(o.srcIn + (T - o.start), fd.duration - 0.001)));
+      if (f) got.set(o.id, { src: f, w: fd.v.dispW, h: fd.v.dispH, rot: fd.v.rotation });
+    }
+    return frameOverlays(project, T, o => got.get(o.id) || null, cardImages || new Map());
+  }
+  let chain = Promise.resolve(), pending = 0;
+
   const decoder = probe ? new VideoDecoder({ output: onFrame, error: e => { failure = failure || e; } }) : null;
   let curProbe = probe;
   if (decoder) decoder.configure(decCfgOf(probe));
@@ -192,13 +276,20 @@ export async function exportVideo(opts) {
   let aPtr = 0, aEnd = 0;
 
   function onFrame(frame) {
+    if (!hasPip) { handle(frame); return; }
+    pending++;
+    chain = chain.then(() => handle(frame)).catch(e => { failure = failure || e; }).then(() => { pending--; });
+  }
+  async function handle(frame) {
     try {
       const startUs = seg.s * 1e6, endUs = seg.e * 1e6;
       const tsUs = frame.timestamp - v.offset * 1e6;
       if (tsUs < startUs - 500 || tsUs >= endUs) return;
       const outUs = Math.round((tsUs - startUs) + outOffset * 1e6);
       if (minGapUs && outUs - lastOutUs < minGapUs) return;
-      renderFrame(ctx, W, H, frame, v.dispW, v.dispH, v.rotation, project, resources, outUs / 1e6);
+      const T = outUs / 1e6;
+      const ovs = hasPip ? await overlaysFor(T) : overlaysSync(T);
+      renderFrame(ctx, W, H, frame, v.dispW, v.dispH, v.rotation, project, resources, T, ovs);
       const vf = new VideoFrame(canvas, { timestamp: outUs, duration: frame.duration || undefined });
       const key = outUs - lastKeyUs >= 2e6;
       if (key) lastKeyUs = outUs;
@@ -249,7 +340,8 @@ export async function exportVideo(opts) {
       while (encoder.encodeQueueSize > 16 && !failure) await sleep(2);
       const local = i / outFps, outUs = Math.round((outOffset + local) * 1e6);
       drawCard(cardCtx, W, H, sg.card, (sg.s + local) / Math.max(0.001, sg.card.dur || d), cardImages);
-      renderFrame(ctx, W, H, cardCanvas, W, H, 0, project, resources, outOffset + local);
+      const ovs = hasPip ? await overlaysFor(outOffset + local) : overlaysSync(outOffset + local);
+      renderFrame(ctx, W, H, cardCanvas, W, H, 0, project, resources, outOffset + local, ovs);
       const vf = new VideoFrame(canvas, { timestamp: outUs, duration: Math.round(1e6 / outFps) });
       const key = outUs - lastKeyUs >= 2e6;
       if (key) lastKeyUs = outUs;
@@ -296,7 +388,7 @@ export async function exportVideo(opts) {
       if (signal && signal.aborted) throw new DOMException('Cancelled', 'AbortError');
       if (failure) throw failure;
       const s = S[k];
-      while ((decoder.decodeQueueSize > 16 || encoder.encodeQueueSize > 16) && !failure) await sleep(2);
+      while ((decoder.decodeQueueSize > 16 || encoder.encodeQueueSize > 16 || pending > 6) && !failure) await sleep(2);
       const data = await readVideo(s.offset, s.size);
       decoder.decode(new EncodedVideoChunk({
         type: s.is_sync ? 'key' : 'delta',
@@ -315,6 +407,8 @@ export async function exportVideo(opts) {
       }
     }
     await decoder.flush();
+    await chain;
+    if (failure) throw failure;
     if (a) { pumpAudio(Infinity); await flushAudioQueue(); }
     outOffset += sg.e - sg.s;
   }
@@ -337,11 +431,13 @@ export async function exportVideo(opts) {
     muxer.finalize();
     if (writable) await writable.close();
   } catch (e) {
+    closeFeeds();
     try { if (decoder) decoder.close(); } catch (_) { /* ignore */ }
     try { encoder.close(); } catch (_) { /* ignore */ }
     if (writable) { try { await writable.abort(); } catch (_) { /* ignore */ } }
     throw e;
   }
+  closeFeeds();
   try { if (decoder) decoder.close(); encoder.close(); } catch (_) { /* ignore */ }
 
   const elapsed = (performance.now() - t0) / 1000;

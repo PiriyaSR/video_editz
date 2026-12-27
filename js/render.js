@@ -2,6 +2,7 @@
 // The same function is used for the live preview and for the exported file,
 // so what you see is what you get. All sizes are relative to the frame size.
 import { activeCue } from './captions.js';
+import { insetRect } from './overlays.js';
 
 export const PRESETS = {
   '16:9-1080': { label: 'YouTube / lecture 16:9 (1920×1080)', w: 1920, h: 1080 },
@@ -69,6 +70,13 @@ function drawVideoLayer(ctx, W, H, src, dispW, dispH, rot, fmt) {
   const dx = (W - dw) / 2, dy = (H - dh) / 2;
   const letterboxed = Math.abs(dw - W) > 1 || Math.abs(dh - H) > 1;
   if (letterboxed) {
+    drawBg(ctx, W, H, src, dispW, dispH, rot, fmt);
+  }
+  drawRotated(ctx, src, rot, dx, dy, dw, dh);
+}
+
+function drawBg(ctx, W, H, src, dispW, dispH, rot, fmt) {
+  {
     if (fmt.bg === 'blur') {
       const t = tinyCanvas(), tc = t.getContext('2d');
       const k = Math.max(t.width / dispW, t.height / dispH);
@@ -86,7 +94,59 @@ function drawVideoLayer(ctx, W, H, src, dispW, dispH, rot, fmt) {
       ctx.fillRect(0, 0, W, H);
     }
   }
-  drawRotated(ctx, src, rot, dx, dy, dw, dh);
+}
+
+// ---- layers inside a rectangle (inset video, or the main video while swapped) ----
+function rrPath(ctx, r, rad) {
+  ctx.beginPath();
+  if (rad <= 0) { ctx.rect(r.x, r.y, r.w, r.h); return; }
+  rad = Math.min(rad, r.w / 2, r.h / 2);
+  ctx.moveTo(r.x + rad, r.y);
+  ctx.arcTo(r.x + r.w, r.y, r.x + r.w, r.y + r.h, rad);
+  ctx.arcTo(r.x + r.w, r.y + r.h, r.x, r.y + r.h, rad);
+  ctx.arcTo(r.x, r.y + r.h, r.x, r.y, rad);
+  ctx.arcTo(r.x, r.y, r.x + r.w, r.y, rad);
+  ctx.closePath();
+}
+function drawLayerRect(ctx, W, src, rot, sw, sh, r, mode, shape, border, alpha) {
+  const rad = shape === 'circle' ? Math.min(r.w, r.h) / 2 : shape === 'round' ? Math.min(r.w, r.h) * 0.08 : 0;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  if (border) { // soft shadow under the window
+    ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = W * 0.012; ctx.shadowOffsetY = W * 0.004;
+    ctx.fillStyle = '#000'; rrPath(ctx, r, rad); ctx.fill();
+    ctx.shadowColor = 'transparent';
+  }
+  rrPath(ctx, r, rad); ctx.clip();
+  const k = mode === 'cover' ? Math.max(r.w / sw, r.h / sh) : Math.min(r.w / sw, r.h / sh);
+  const dw = sw * k, dh = sh * k;
+  drawRotated(ctx, src, rot, r.x + (r.w - dw) / 2, r.y + (r.h - dh) / 2, dw, dh);
+  ctx.restore();
+  if (border) {
+    ctx.save(); ctx.globalAlpha = alpha; ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(2, W * 0.004);
+    rrPath(ctx, r, rad); ctx.stroke(); ctx.restore();
+  }
+}
+const lerpRect = (a, b, s) => ({ x: a.x + (b.x - a.x) * s, y: a.y + (b.y - a.y) * s, w: a.w + (b.w - a.w) * s, h: a.h + (b.h - a.h) * s });
+const backOut = x => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+
+function drawImageItem(ctx, W, H, it) {
+  const o = it.o, im = it.im;
+  const w = o.w * W, h = w * im.h / im.w;
+  let alpha = o.opacity ?? 1, sc = 1;
+  if (o.anim && o.anim !== 'none') {
+    const inK = Math.min(1, it.k / 0.35), outK = Math.min(1, (o.len - it.k) / 0.25);
+    alpha *= Math.max(0, Math.min(inK, outK));
+    if (o.anim === 'pop') sc = 0.6 + 0.4 * backOut(inK);
+  }
+  it.rect = { x: o.x * W - w / 2, y: o.y * H - h / 2, w, h };
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.translate(o.x * W, o.y * H);
+  ctx.rotate((o.rot || 0) * Math.PI / 180);
+  ctx.scale(sc, sc);
+  ctx.drawImage(im.src, -w / 2, -h / 2, w, h);
+  ctx.restore();
 }
 
 export function setFont(ctx, px, family, bold) {
@@ -214,11 +274,34 @@ export function drawCaption(ctx, W, H, cue, st) {
 // ctx: 2d context of a W x H canvas.
 // src: <video>, VideoFrame or canvas; dispW/dispH: size of the picture as it should be displayed
 // rot: rotation to apply to src (only needed for VideoFrame from rotated phone videos)
-// t: time in seconds on the original video's timeline
-export function renderFrame(ctx, W, H, src, dispW, dispH, rot, project, resources, t) {
+// t: time in seconds on the timeline
+// ov: overlays for this frame (see overlays.js frameOverlays), optional
+export function renderFrame(ctx, W, H, src, dispW, dispH, rot, project, resources, t, ov) {
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, W, H);
-  if (src) drawVideoLayer(ctx, W, H, src, dispW, dispH, rot, project.format);
+  const pips = (ov || []).filter(x => x.kind === 'pip');
+  const swapper = pips.find(p => p.s > 0.001);
+  const full = { x: 0, y: 0, w: W, h: H };
+  if (swapper && src) {
+    // main and inset trade places: both move and resize smoothly
+    const fmt = project.format, s = swapper.s;
+    if (fmt.fit !== 'fill') drawBg(ctx, W, H, src, dispW, dispH, rot, fmt);
+    const inset = insetRect(swapper.o, W, H, swapper.sw, swapper.sh);
+    swapper.rect = lerpRect(inset, full, s);
+    const mainR = lerpRect(full, inset, s), mode = fmt.fit === 'fill' ? 'cover' : 'contain';
+    const drawMain = () => drawLayerRect(ctx, W, src, rot, dispW, dispH, mainR, mode, s > 0.02 ? swapper.o.shape : 'rect', s > 0.02 && swapper.o.border, 1);
+    const drawPip = () => drawLayerRect(ctx, W, swapper.src, swapper.rot, swapper.sw, swapper.sh, swapper.rect, 'cover', s < 0.98 ? swapper.o.shape : 'rect', s < 0.98 && swapper.o.border, swapper.o.opacity ?? 1);
+    if (s < 0.5) { drawMain(); drawPip(); } else { drawPip(); drawMain(); }
+  } else if (src) {
+    drawVideoLayer(ctx, W, H, src, dispW, dispH, rot, project.format);
+  }
+  for (const it of ov || []) {
+    if (it === swapper) continue;
+    if (it.kind === 'pip') {
+      it.rect = insetRect(it.o, W, H, it.sw, it.sh);
+      drawLayerRect(ctx, W, it.src, it.rot, it.sw, it.sh, it.rect, 'cover', it.o.shape, it.o.border, it.o.opacity ?? 1);
+    } else drawImageItem(ctx, W, H, it);
+  }
   if (project.wm.enabled && resources.wm) drawWatermark(ctx, W, H, resources.wm, resources.wmImage);
   if (project.captions.enabled) {
     drawCaption(ctx, W, H, activeCue(project.captions.cues, t), project.captions.style);

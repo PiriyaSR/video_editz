@@ -12,7 +12,7 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 3</span></div>
+  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 4</span></div>
   <div class="top-actions">
     <button id="btnOpen" class="primary">Open video</button>
     <span id="chip" class="chip">No video loaded</span>
@@ -81,6 +81,7 @@
       <button data-tab="cap">Captions</button>
       <button data-tab="aud">Audio</button>
       <button data-tab="cards">Cards</button>
+      <button data-tab="ov">Overlays</button>
       <button data-tab="proj">Project</button>
       <button data-tab="exp">Export</button>
     </nav>
@@ -300,6 +301,56 @@
     </div>
 
     <!-- PROJECT -->
+    <div class="tab" id="tab-ov" hidden>
+      <h4>Inset video (picture-in-picture)</h4>
+      <p class="muted small">A small video on top of the main one, for example a rough reference clip. It can swap places with the main video and back. The inset video is shown without its sound.</p>
+      <div class="row wrap"><button id="ovAddPip" class="primary">＋ Add inset video…</button></div>
+      <input type="file" id="ovPipInput" accept="video/*,.mp4,.mov,.m4v" hidden>
+      <h4>Pictures, memes and GIFs</h4>
+      <p class="muted small">Put a picture or an animated GIF on the video. Drag it in the preview to place it.</p>
+      <div class="row wrap"><button id="ovAddImg" class="primary">＋ Add picture / GIF…</button></div>
+      <input type="file" id="ovImgInput" accept="image/*" multiple hidden>
+      <p class="muted small" id="ovMsg"></p>
+      <h4>On the timeline</h4>
+      <div id="ovList" class="ovlist"></div>
+      <div id="ovEditor" hidden>
+        <h4>Selected: <span id="ovName"></span></h4>
+        <div class="row wrap">
+          <label>Starts at (s) <input id="ovStart" type="number" min="0" step="0.1" style="width:80px"></label>
+          <button id="ovNowStart" title="Start at the playhead">⏱ now</button>
+          <label>Lasts (s) <input id="ovLen" type="number" min="0.2" step="0.1" style="width:80px"></label>
+          <button id="ovToEnd" title="Last until the end of the video">to the end</button>
+        </div>
+        <div class="row wrap">
+          <label>Size <input id="ovSize" type="range" min="5" max="100" step="1"></label>
+          <label>Opacity <input id="ovOpacity" type="range" min="10" max="100" step="1"></label>
+        </div>
+        <div class="row wrap">Place:
+          <button data-ovpos="0.17,0.2">↖</button><button data-ovpos="0.83,0.2">↗</button>
+          <button data-ovpos="0.5,0.5">●</button>
+          <button data-ovpos="0.17,0.8">↙</button><button data-ovpos="0.83,0.8">↘</button>
+        </div>
+        <div class="row wrap" data-ovfor="pip">
+          <label>Shape <select id="ovShape"><option value="rect">rectangle</option><option value="round">rounded</option><option value="circle">circle</option></select></label>
+          <label><input type="checkbox" id="ovBorder"> border</label>
+          <label>Start the inset video at (s) <input id="ovSrcIn" type="number" min="0" step="0.1" style="width:80px"></label>
+        </div>
+        <div data-ovfor="pip">
+          <p class="muted small">Swap: the inset video becomes the big picture and the main video becomes the small one, for a while.</p>
+          <div class="row wrap">
+            <label>for (s) <input id="ovSwapDur" type="number" min="0.5" step="0.5" value="5" style="width:70px"></label>
+            <button id="ovSwapAdd">⇄ Swap from the playhead</button>
+          </div>
+          <div id="ovSwaps"></div>
+        </div>
+        <div class="row wrap" data-ovfor="image">
+          <label>Turn (°) <input id="ovRot" type="number" min="-180" max="180" step="1" style="width:70px"></label>
+          <label>Appears <select id="ovAnim"><option value="pop">pops in</option><option value="fade">fades in and out</option><option value="none">no animation</option></select></label>
+        </div>
+        <div class="row wrap"><button id="ovDel" class="danger">Delete this</button></div>
+      </div>
+    </div>
+
     <div class="tab" id="tab-proj" hidden>
       <h4>Steps you have taken</h4>
       <p class="muted small">Click any step to go back to exactly that point. Steps after it stay in the list (grey) until you make a new edit, so you can click the last one to return.</p>

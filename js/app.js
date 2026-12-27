@@ -8,6 +8,7 @@ import { createAudioUI, wetFor } from './audioui.js';
 import { createPack, histGet, histPut } from './pack.js';
 import { drawCard, newCard } from './cards.js';
 import { images, importImageFile, ensureImage } from './images.js';
+import * as OV from './overlays.js';
 import { prepareOverlays, audioChannels, exportAudioOnly, pickAudioCodec, SR } from './audio.js';
 
 const $ = id => document.getElementById(id);
@@ -56,6 +57,7 @@ function defaultProject(duration) {
       enabled: true, script: '', cues: [],
       style: { size: 5.2, pos: 'bottom', margin: 6, color: '#ffffff', bgOpacity: 0.55, font: 'Nirmala UI', bold: true, outline: false },
     },
+    overlays: [], // pictures / memes / GIFs and the inset video, see overlays.js
     audio: { origVol: 1, mute: false, clean: false, strength: 'strong', level: false, clips: [] },
     export: { quality: 'standard', maxFps: '0', audio: true, disk: true },
   };
@@ -150,6 +152,7 @@ const srcColor = id => Math.max(0, P().sources.findIndex(q => q.id === id)) % 5;
 const curIdx = () => { const l = K.locate(P().clips, player.currentTime); return l ? l.i : -1; };
 const missingSources = () => {
   const used = new Set(P().clips.map(c => c.src));
+  P().overlays.forEach(o => { if (o.type === 'pip') used.add(o.src); });
   return P().sources.filter(x => used.has(x.id) && !state.sources.has(x.id));
 };
 
@@ -158,6 +161,7 @@ function recalc() {
   player.setClips(p.clips);
   state.duration = K.total(p.clips);
   state.segs = K.segmentsBetween(p.clips, 0, state.duration, segExtra);
+  p.overlays.forEach(o => { if (o.type === 'image' && !images.has(o.imgId)) ensureImage(o.imgId).then(() => { state.dirty = true; }); });
   p.clips.forEach(c => { if (isCard(c) && c.card.bg.kind === 'image' && !images.has(c.card.bg.imgId)) ensureImage(c.card.bg.imgId).then(() => { state.dirty = true; }); });
   $('seek').max = state.duration || 1;
   renderTimeline();
@@ -167,6 +171,7 @@ function recalc() {
     : state.cutStart !== null ? `Removal starts at ${fmtTime(state.cutStart, false)}: move to where it ends and press C`
     : `${p.clips.length} clip${p.clips.length === 1 ? '' : 's'} · ${nSrc} video${nSrc === 1 ? '' : 's'}`;
   $('editedLabel').textContent = state.file ? `Edited length ${fmtTime(state.duration, false)}` : '';
+  renderOverlays();
   layoutCanvas();
   updateExportInfo();
   state.dirty = true;
@@ -245,6 +250,8 @@ async function loadSource(id, file) {
 const firstSrcId = () => refSrcId();
 
 function dropAllSources() {
+  for (const e of pipEls.values()) e.el.remove();
+  pipEls.clear();
   for (const x of state.sources.values()) { try { x.el.pause(); } catch (e) { /* ignore */ } x.el.remove(); URL.revokeObjectURL(x.url); }
   state.sources.clear();
 }
@@ -412,6 +419,63 @@ function drawGuides(W, H) {
   ctx.restore();
 }
 
+// ---- overlays: preview ----
+const pipEls = new Map(); // overlay id -> { el, srcId }
+function pipElFor(o) {
+  const src = state.sources.get(o.src);
+  if (!src) return null;
+  let e = pipEls.get(o.id);
+  if (e && e.srcId !== o.src) { e.el.remove(); pipEls.delete(o.id); e = null; }
+  if (!e) {
+    const el = makeSrcEl(src.url);
+    el.muted = true;
+    el.addEventListener('seeked', () => { state.dirty = true; });
+    el.addEventListener('loadeddata', () => { state.dirty = true; });
+    e = { el, srcId: o.src };
+    pipEls.set(o.id, e);
+  }
+  return e.el;
+}
+function pipSync(t) {
+  const live = new Set(P().overlays.map(o => o.id));
+  for (const [id, e] of pipEls) if (!live.has(id)) { e.el.remove(); pipEls.delete(id); }
+  for (const o of P().overlays) {
+    if (o.type !== 'pip') continue;
+    const el = pipElFor(o);
+    if (!el) continue;
+    const active = OV.isActive(o, t);
+    if (!active) { if (!el.paused) el.pause(); continue; }
+    const want = clamp(o.srcIn + (t - o.start), 0, Math.max(0, (el.duration || 1e9) - 0.05));
+    if (player.playing) {
+      if (Math.abs(el.currentTime - want) > 0.3 && !el.seeking) el.currentTime = want;
+      if (el.paused) el.play().catch(() => {});
+    } else {
+      if (!el.paused) el.pause();
+      if (!el.seeking && Math.abs(el.currentTime - want) > 0.03) el.currentTime = want;
+    }
+  }
+}
+function overlaysNow(t) {
+  if (!P().overlays.length || !state.file) { state.ovDraw = []; return []; }
+  pipSync(t);
+  state.ovDraw = OV.frameOverlays(P(), t, o => {
+    const el = pipElFor(o);
+    return el && el.readyState >= 2 && el.videoWidth ? { src: el, w: el.videoWidth, h: el.videoHeight, rot: 0 } : null;
+  }, images);
+  return state.ovDraw;
+}
+function drawSelection() {
+  const id = state.selOv;
+  if (!id || !state.ovDraw) return;
+  const it = state.ovDraw.find(x => x.o.id === id);
+  if (!it || !it.rect) return;
+  const r = it.rect;
+  ctx.save();
+  ctx.strokeStyle = '#4da3ff'; ctx.lineWidth = Math.max(2, canvas.width * 0.003); ctx.setLineDash([10, 7]);
+  ctx.strokeRect(r.x, r.y, r.w, r.h);
+  ctx.restore();
+}
+
 const cardCv = document.createElement('canvas'), cardCtx = cardCv.getContext('2d');
 function draw() {
   const W = canvas.width, H = canvas.height;
@@ -420,11 +484,14 @@ function draw() {
   if (isCard(cur)) {
     if (cardCv.width !== W || cardCv.height !== H) { cardCv.width = W; cardCv.height = H; }
     drawCard(cardCtx, W, H, cur.card, (cur.in + Math.max(0, t - player.starts[player.idx])) / Math.max(0.001, cur.card.dur || (cur.out - cur.in)), images);
-    renderFrame(ctx, W, H, cardCv, W, H, 0, P(), resources, t);
+    const ov = overlaysNow(t);
+    renderFrame(ctx, W, H, cardCv, W, H, 0, P(), resources, t, ov);
   } else {
     const fr = state.file ? player.frame() : null;
-    renderFrame(ctx, W, H, fr ? fr.el : null, fr ? fr.w : 16, fr ? fr.h : 9, 0, P(), resources, t);
+    const ov = overlaysNow(t);
+    renderFrame(ctx, W, H, fr ? fr.el : null, fr ? fr.w : 16, fr ? fr.h : 9, 0, P(), resources, t, ov);
   }
+  drawSelection();
   if (P().format.guides) drawGuides(W, H);
   updateTransport(t);
 }
@@ -504,6 +571,144 @@ async function pickImages(files) {
   }
   return out;
 }
+// ------------------------------------------------------------------ overlays tab
+const ovById = id => P().overlays.find(o => o.id === id);
+// one undoable step: remember how things were, change, then record the step
+function withStep(label, fn) {
+  if (state.exporting) return;
+  state.hist.items[state.hist.pos].snap = snapshot();
+  fn();
+  histPush(label);
+  recalc(); renderOverlays(); changed(); updateUndoButtons(); histSaveSoon();
+}
+function renderOverlays() {
+  const list = $('ovList');
+  if (!list) return;
+  list.textContent = '';
+  const ovs = [...P().overlays].sort((a, b) => a.start - b.start);
+  if (!ovs.length) { const m = document.createElement('p'); m.className = 'muted small'; m.textContent = 'Nothing added yet.'; list.appendChild(m); }
+  ovs.forEach(o => {
+    const r = document.createElement('div');
+    r.className = 'orow' + (o.id === state.selOv ? ' sel' : '');
+    const a = document.createElement('span'), b = document.createElement('span'), c = document.createElement('span');
+    a.textContent = o.type === 'pip' ? '🎞' : '🖼'; b.textContent = o.name; c.className = 't';
+    c.textContent = `${fmtTime(o.start, false)} – ${fmtTime(o.start + o.len, false)}`;
+    r.append(a, b, c);
+    r.onclick = () => { state.selOv = o.id; player.pause(); player.seek(clamp(o.start + 0.05, 0, state.duration)); renderOverlays(); state.dirty = true; };
+    list.appendChild(r);
+  });
+  const o = ovById(state.selOv);
+  if (!o) state.selOv = null;
+  $('ovEditor').hidden = !o;
+  if (!o) return;
+  $('ovName').textContent = o.name;
+  document.querySelectorAll('[data-ovfor]').forEach(n => { n.hidden = n.dataset.ovfor !== o.type; });
+  const setv = (id, v) => { const e = $(id); if (document.activeElement !== e) e.value = v; };
+  setv('ovStart', o.start.toFixed(2)); setv('ovLen', o.len.toFixed(2));
+  setv('ovSize', Math.round(o.w * 100)); setv('ovOpacity', Math.round((o.opacity ?? 1) * 100));
+  if (o.type === 'pip') {
+    setv('ovShape', o.shape); $('ovBorder').checked = !!o.border; setv('ovSrcIn', o.srcIn.toFixed(2));
+    const box = $('ovSwaps'); box.textContent = '';
+    o.swaps.forEach((w, i) => {
+      const r = document.createElement('div'); r.className = 'srow';
+      const t = document.createElement('span'); t.textContent = `⇄ ${fmtTime(o.start + w.at, false)} for ${w.dur} s`;
+      const x = document.createElement('button'); x.textContent = '✕'; x.title = 'Remove this swap';
+      x.onclick = () => withStep('Removed a swap', () => { o.swaps.splice(i, 1); });
+      r.append(t, x); box.appendChild(r);
+    });
+  } else { setv('ovRot', Math.round(o.rot || 0)); setv('ovAnim', o.anim); }
+}
+function addOverlay(o, label) {
+  withStep(label, () => { P().overlays.push(o); state.selOv = o.id; });
+  document.querySelector('.tabs button[data-tab=ov]').click();
+}
+function bindOverlays() {
+  const need = () => { if (!state.file) { $('ovMsg').textContent = 'Open a video (or start a slideshow) first.'; return false; } $('ovMsg').textContent = ''; return true; };
+  $('ovAddPip').onclick = () => { if (need()) $('ovPipInput').click(); };
+  $('ovAddImg').onclick = () => { if (need()) $('ovImgInput').click(); };
+  $('ovPipInput').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    const id = 'v' + uid();
+    let src;
+    try { src = await loadSource(id, f); } catch (err) { alert(err.message); return; }
+    const T = player.currentTime;
+    P().sources.push({ id, name: f.name, size: f.size, lastModified: f.lastModified, duration: src.duration });
+    const len = Math.max(1, Math.min(src.duration, state.duration - T));
+    addOverlay(OV.newPip(id, f.name, T, len), `Added inset video “${f.name}”`);
+    setChip('Inset video added. Drag it in the preview to place it.', 'ok');
+  };
+  $('ovImgInput').onchange = async e => {
+    const files = [...e.target.files]; e.target.value = '';
+    for (const f of files) {
+      try {
+        setChip(`Adding “${f.name}”…`, '');
+        const r = await importImageFile(f);
+        const T = player.currentTime;
+        addOverlay(OV.newImageOv(r.id, r.name, T, Math.max(1, Math.min(4, state.duration - T))), `Added picture “${r.name}”`);
+      } catch (err) { alert(err.message); }
+    }
+    setChip('Picture added. Drag it in the preview to place it.', 'ok');
+  };
+  // edits that happen while typing or sliding: part of the current step
+  const live = (id, fn, ev = 'input') => $(id).addEventListener(ev, () => { const o = ovById(state.selOv); if (!o) return; fn(o, $(id)); changed(); renderOverlaysSoft(); });
+  const num = (e, d) => { const v = parseFloat(e.value); return Number.isFinite(v) ? v : d; };
+  live('ovStart', (o, e) => { o.start = Math.max(0, num(e, o.start)); }, 'change');
+  live('ovLen', (o, e) => { o.len = Math.max(0.2, num(e, o.len)); }, 'change');
+  live('ovSize', (o, e) => { o.w = num(e, 30) / 100; });
+  live('ovOpacity', (o, e) => { o.opacity = num(e, 100) / 100; });
+  live('ovShape', (o, e) => { o.shape = e.value; }, 'change');
+  live('ovBorder', (o, e) => { o.border = e.checked; }, 'change');
+  live('ovSrcIn', (o, e) => { o.srcIn = Math.max(0, num(e, 0)); }, 'change');
+  live('ovRot', (o, e) => { o.rot = num(e, 0); }, 'change');
+  live('ovAnim', (o, e) => { o.anim = e.value; }, 'change');
+  $('ovNowStart').onclick = () => { const o = ovById(state.selOv); if (o) { o.start = player.currentTime; changed(); renderOverlays(); } };
+  $('ovToEnd').onclick = () => { const o = ovById(state.selOv); if (o) { o.len = Math.max(0.2, state.duration - o.start); changed(); renderOverlays(); } };
+  document.querySelectorAll('[data-ovpos]').forEach(b => b.onclick = () => {
+    const o = ovById(state.selOv); if (!o) return;
+    const [x, y] = b.dataset.ovpos.split(',').map(Number);
+    withStep('Moved overlay', () => { o.x = x; o.y = y; });
+  });
+  $('ovSwapAdd').onclick = () => {
+    const o = ovById(state.selOv); if (!o) return;
+    const at = player.currentTime - o.start;
+    if (at < 0 || at >= o.len) { $('ovMsg').textContent = 'Move the playhead onto the inset video first.'; return; }
+    const d = Math.max(0.5, num($('ovSwapDur'), 5));
+    withStep('Swap inset and main video', () => { o.swaps.push({ at: Math.round(at * 100) / 100, dur: d }); o.swaps.sort((a, b) => a.at - b.at); });
+  };
+  $('ovDel').onclick = () => { const o = ovById(state.selOv); if (o) withStep(`Deleted “${o.name}”`, () => { P().overlays = P().overlays.filter(x => x !== o); state.selOv = null; }); };
+
+  // drag in the preview
+  let drag = null;
+  const pt = ev => { const r = canvas.getBoundingClientRect(); return { x: (ev.clientX - r.left) * canvas.width / r.width, y: (ev.clientY - r.top) * canvas.height / r.height }; };
+  canvas.addEventListener('pointerdown', ev => {
+    if (!state.file || !state.ovDraw || !state.ovDraw.length) return;
+    const p = pt(ev);
+    const hit = [...state.ovDraw].reverse().find(it => it.rect && it.o && p.x >= it.rect.x && p.x <= it.rect.x + it.rect.w && p.y >= it.rect.y && p.y <= it.rect.y + it.rect.h && !(it.kind === 'pip' && it.s > 0.5));
+    if (!hit) { if (state.selOv) { state.selOv = null; renderOverlays(); state.dirty = true; } return; }
+    state.selOv = hit.o.id; renderOverlays();
+    drag = { o: hit.o, dx: p.x - hit.o.x * canvas.width, dy: p.y - hit.o.y * canvas.height, pre: snapshot(), moved: false };
+    canvas.setPointerCapture(ev.pointerId);
+    state.dirty = true;
+  });
+  canvas.addEventListener('pointermove', ev => {
+    if (!drag) return;
+    const p = pt(ev);
+    drag.o.x = clamp((p.x - drag.dx) / canvas.width, 0, 1);
+    drag.o.y = clamp((p.y - drag.dy) / canvas.height, 0, 1);
+    drag.moved = true; changed();
+  });
+  const end = () => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    if (d.moved) { state.hist.items[state.hist.pos].snap = d.pre; histPush('Moved overlay'); updateUndoButtons(); histSaveSoon(); }
+  };
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+}
+// refresh the list text without rebuilding the field being typed in
+function renderOverlaysSoft() { renderOverlays(); }
+
 function bindCards() {
   Object.keys(FONTS).forEach(f => $('cdFont').add(new Option(f, f)));
   $('cardAdd').onclick = () => {
@@ -589,7 +794,7 @@ function bindCards() {
 
 function snapshot() {
   const p = P();
-  return JSON.stringify({ clips: p.clips, cues: p.captions.cues, aud: p.audio.clips, sources: p.sources });
+  return JSON.stringify({ clips: p.clips, cues: p.captions.cues, aud: p.audio.clips, ov: p.overlays, sources: p.sources });
 }
 
 // ---- history: every timeline edit is a step you can jump back to; checkpoints are named steps ----
@@ -650,13 +855,14 @@ function renderHistory() {
 }
 function applySnapshot(str) {
   const d = JSON.parse(str), p = P();
-  p.clips = d.clips; p.captions.cues = d.cues; p.audio.clips = d.aud;
+  p.clips = d.clips; p.captions.cues = d.cues; p.audio.clips = d.aud; p.overlays = d.ov || [];
   // sources only ever grow, so keep any that were added since (their clips may come back later)
   const have = new Set(p.sources.map(x => x.id));
   d.sources.forEach(x => { if (!have.has(x.id)) p.sources.push(x); });
   state.cutStart = null;
   recalc();
   renderCues();
+  renderOverlays();
   audioUI.refresh();
   audioUI.resync();
   player.seek(Math.min(player.currentTime, state.duration));
@@ -694,6 +900,8 @@ function commit(newClips, opts = {}) {
   const T = K.total(newClips);
   const cr = K.remapItems(old, newClips, p.captions.cues, c => c.start, c => c.end - c.start, (c, s, l) => { c.start = s; c.end = Math.min(T, s + l); });
   const ar = K.remapItems(old, newClips, p.audio.clips, c => c.start, c => c.dur, (c, s) => { c.start = s; });
+  const ovr = K.remapItems(old, newClips, p.overlays, o => o.start, o => o.len, (o, st, l) => { o.start = st; o.len = Math.max(0.2, Math.min(l, T - st)); });
+  p.overlays = ovr.items;
   p.clips = newClips;
   p.captions.cues = cr.items;
   p.audio.clips = ar.items;
@@ -708,8 +916,9 @@ function commit(newClips, opts = {}) {
   histPush(opts.label || 'Edit');
   updateUndoButtons();
   histSaveSoon();
-  const lost = cr.dropped + ar.dropped;
-  if (lost) setChip(`${cr.dropped ? cr.dropped + ' caption' + (cr.dropped > 1 ? 's' : '') : ''}${cr.dropped && ar.dropped ? ' and ' : ''}${ar.dropped ? ar.dropped + ' added voice' + (ar.dropped > 1 ? 's' : '') : ''} on the removed part ${lost > 1 ? 'were' : 'was'} removed too. Undo brings ${lost > 1 ? 'them' : 'it'} back.`, 'warn');
+  renderOverlays();
+  const lost = cr.dropped + ar.dropped + ovr.dropped;
+  if (lost) setChip(`${cr.dropped ? cr.dropped + ' caption' + (cr.dropped > 1 ? 's' : '') : ''}${cr.dropped && ar.dropped ? ' and ' : ''}${ar.dropped ? ar.dropped + ' added voice' + (ar.dropped > 1 ? 's' : '') : ''}${ovr.dropped ? (cr.dropped || ar.dropped ? ' and ' : '') + ovr.dropped + ' overlay' + (ovr.dropped > 1 ? 's' : '') : ''} on the removed part ${lost > 1 ? 'were' : 'was'} removed too. Undo brings ${lost > 1 ? 'them' : 'it'} back.`, 'warn');
 }
 
 function renderTimeline() {
@@ -1213,6 +1422,12 @@ function exportProblem(needVideo) {
   const miss = missingSources();
   if (miss.length) return `These videos are not open yet: ${miss.map(m => '“' + m.name + '”').join(', ')}. Use “Open it again” under the timeline.`;
   if (!state.segs.length) return 'Nothing to export: the timeline is empty.';
+  for (const o of P().overlays) {
+    if (o.type !== 'pip') continue;
+    const pr = srcProbe(o.src);
+    if (pr === undefined || pr === null) return `Still reading the inset video “${o.name}”… try again in a moment.`;
+    if (!pr.ok) return `Export needs MP4 or MOV files. The inset video “${o.name}”: ${pr.reason}`;
+  }
   for (const sg of state.segs) {
     if (sg.kind === 'card') continue;
     if (!sg.probe) return 'Still reading the video files… try again in a moment.';
@@ -1278,6 +1493,8 @@ async function runExport(bench) {
   if (prob) { showResult('err', prob); return; }
   if (state.sync.on) stopSync();
   player.pause();
+  for (const o of P().overlays) if (o.type === 'image') await ensureImage(o.imgId);
+  for (const c of P().clips) if (isCard(c) && c.card.bg.kind === 'image') await ensureImage(c.card.bg.imgId);
 
   const segs = bench ? limitSegments(state.segs, 20) : state.segs;
   const { w: W, h: H } = currentOutSize();
@@ -1312,7 +1529,7 @@ async function runExport(bench) {
 
   try {
     const res = await exportVideo({
-      probe: refProbe(segs), cardImages: images, segments: segs, W, H, project: P(), resources,
+      probe: refProbe(segs), cardImages: images, pipProbes: new Map(P().overlays.filter(o => o.type === 'pip').map(o => [o.src, srcProbe(o.src)])), segments: segs, W, H, project: P(), resources,
       bitrate, maxFps: Number(P().export.maxFps) || 0, keepAudio: P().export.audio,
       target, fileHandle: handle, signal: state.abort.signal, audioPlan,
       onStage: msg => { $('progText').textContent = msg; $('progBar').style.width = '0%'; },
@@ -1387,7 +1604,7 @@ function isTyping(el) { return el && (el.tagName === 'INPUT' && el.type !== 'ran
 
 function init() {
   initFormat(); initWatermarkUI();
-  bindFormat(); bindWatermark(); bindCaptions(); bindExport(); bindTimeline(); bindCards(); updateUndoButtons();
+  bindFormat(); bindWatermark(); bindCaptions(); bindExport(); bindTimeline(); bindCards(); bindOverlays(); renderOverlays(); updateUndoButtons();
   applyProjectToUI();
   recalc();
   layoutCanvas();
