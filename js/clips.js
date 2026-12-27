@@ -4,7 +4,10 @@
 export const uid = () => Math.random().toString(36).slice(2, 9);
 const EPS = 0.04; // pieces shorter than this are not created
 
-export const dur = c => c.out - c.in;
+// speed: 1 = normal, 2 = twice as fast. A clip's length on the timeline is its source length / speed.
+export const spd = c => (c.speed > 0 ? c.speed : 1);
+export const dur = c => (c.out - c.in) / spd(c);
+export const segDur = s => (s.e - s.s) / (s.speed > 0 ? s.speed : 1);
 export const total = clips => clips.reduce((s, c) => s + dur(c), 0);
 
 export function layout(clips) {
@@ -30,9 +33,10 @@ export function splitAt(clips, T) {
   const c = clips[loc.i], d = dur(c);
   if (loc.local <= EPS) return { clips, at: loc.i };
   if (loc.local >= d - EPS) return { clips, at: loc.i + 1 };
-  const cut = c.in + loc.local;
+  const cut = c.in + loc.local * spd(c);
   const out = [...clips];
-  out.splice(loc.i, 1, { ...c, out: cut }, { ...c, id: uid(), in: cut });
+  const { tin, ...rest } = c; // a transition belongs to the start of the first half only
+  out.splice(loc.i, 1, { ...c, out: cut }, { ...rest, id: uid(), in: cut });
   return { clips: out, at: loc.i + 1 };
 }
 
@@ -64,14 +68,14 @@ export function trimStartAt(clips, T) {
   const loc = locate(clips, T);
   if (!loc || loc.local < EPS || dur(clips[loc.i]) - loc.local < EPS) return null;
   const out = [...clips];
-  out[loc.i] = { ...clips[loc.i], in: clips[loc.i].in + loc.local };
+  out[loc.i] = { ...clips[loc.i], in: clips[loc.i].in + loc.local * spd(clips[loc.i]) };
   return { clips: out, i: loc.i };
 }
 export function trimEndAt(clips, T) {
   const loc = locate(clips, T);
   if (!loc || loc.local < EPS || dur(clips[loc.i]) - loc.local < EPS) return null;
   const out = [...clips];
-  out[loc.i] = { ...clips[loc.i], out: clips[loc.i].in + loc.local };
+  out[loc.i] = { ...clips[loc.i], out: clips[loc.i].in + loc.local * spd(clips[loc.i]) };
   return { clips: out, i: loc.i };
 }
 
@@ -88,10 +92,10 @@ export function remapTime(oldClips, newClips, t) {
   const loc = locate(oldClips, t);
   if (!loc) return null;
   const c = oldClips[loc.i];
-  const srcT = c.in + loc.local;
+  const srcT = c.in + loc.local * spd(c);
   let a = 0;
   for (const n of newClips) {
-    if (n.grp === c.grp && srcT >= n.in - 1e-6 && srcT < n.out - 1e-6) return a + (srcT - n.in);
+    if (n.grp === c.grp && srcT >= n.in - 1e-6 && srcT < n.out - 1e-6) return a + (srcT - n.in) / spd(n);
     a += dur(n);
   }
   return null;
@@ -120,7 +124,8 @@ export function segmentsBetween(clips, t0, t1, extra) {
   let a = 0;
   for (const c of clips) {
     const d = dur(c), s = Math.max(t0, a), e = Math.min(t1, a + d);
-    if (e - s > 0.001) out.push({ src: c.src, s: c.in + (s - a), e: c.in + (e - a), ...(extra ? extra(c) : {}) });
+    const sp = spd(c);
+    if (e - s > 0.001) out.push({ src: c.src, s: c.in + (s - a) * sp, e: c.in + (e - a) * sp, ...(sp !== 1 ? { speed: sp } : {}), ...(extra ? extra(c) : {}) });
     a += d;
   }
   return out;

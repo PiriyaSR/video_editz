@@ -244,7 +244,7 @@ export function createAudioUI(api) {
     vid.pause(); stopPreview();
     const t = vid.currentTime;
     const segs = getSegments(t, Math.min(t + 15, state.duration));
-    const total = segs.reduce((a, x) => a + (x.e - x.s), 0);
+    const total = segs.reduce((a, x) => a + (x.e - x.s) / (x.speed || 1), 0);
     if (segs.some(x => x.kind !== 'card' && (!x.probe || !x.probe.ok))) { msg.textContent = 'The video files are still being read, or one is not open. Try again in a moment.'; return; }
     if (!total) { msg.textContent = 'Move the video to a part you are keeping, then try again.'; return; }
     msg.textContent = 'Cleaning 15 seconds…';
@@ -312,7 +312,7 @@ export function createAudioUI(api) {
     for (const c of P().audio.clips) {
       const b = bufs.get(c.id);
       if (!b) continue;
-      const s = c.start < segs.reduce((x, g) => x + (g.e - g.s), 0) ? c.start : null;
+      const s = c.start < segs.reduce((x, g) => x + (g.e - g.s) / (g.speed || 1), 0) ? c.start : null;
       if (s === null) continue;
       out.push({ buffer: b, outStart: s, gain: c.gain, orig: c.orig, clean: c.clean, loop: !!c.loop, fin: c.fin || 0, fout: c.fout || 0 });
     }

@@ -759,6 +759,11 @@ function refreshTrUI() {
   $('trNote').textContent = tin.type === 'dissolve' ? (isCard(h.c) ? '' : 'A crossfade only works into a title card or slide; here it will fade through black instead.') : '';
   const ef = p.endFade || { type: 'none', dur: 1 };
   $('efType').value = ef.type; $('efDur').value = ef.dur; $('efDurV').textContent = (+ef.dur).toFixed(1) + ' s';
+  const sp = h.c.speed || 1, cardClip = isCard(h.c);
+  $('spInfo').textContent = cardClip ? 'Title cards and slides have no speed. Change their time in the Cards tab.' : `Speed now: ${sp}×. This clip lasts ${fmtTime(lay.length, false)} on the timeline.`;
+  document.querySelectorAll('#spBtns button,#spApply,#spAll').forEach(b => { b.disabled = cardClip; });
+  document.querySelectorAll('#spBtns button').forEach(b => b.classList.toggle('active', !cardClip && +b.dataset.sp === sp));
+  if (document.activeElement !== $('spCustom')) $('spCustom').value = sp;
   const fx = h.c.fx || {};
   $('fxPreset').value = fx.preset || 'none';
   $('fxBright').value = fx.bright ?? 100; $('fxContrast').value = fx.contrast ?? 100; $('fxSat').value = fx.sat ?? 100; $('fxBlur').value = fx.blur ?? 0;
@@ -799,6 +804,22 @@ function bindTransitions() {
   const efSet = () => { const type = $('efType').value; P().endFade = type === 'none' ? null : { type, dur: +$('efDur').value }; $('efDurV').textContent = (+$('efDur').value).toFixed(1) + ' s'; changed(); };
   $('efType').onchange = () => withStep('End fade', efSet);
   $('efDur').oninput = efSet;
+  // speed
+  const setSpeed = (v, all) => {
+    if (!state.file) return;
+    v = Math.min(4, Math.max(0.25, Math.round(v * 100) / 100));
+    if (!Number.isFinite(v)) return;
+    const h = trClip(); if (!h) return;
+    const fix = c => { if (isCard(c)) return c; const n = { ...c }; if (v === 1) delete n.speed; else n.speed = v; return n; };
+    const clips = P().clips.map((c, i) => (all || i === h.i ? fix(c) : c));
+    const start = K.layout(clips)[h.i].start;
+    commit(clips, { seek: start + 0.02, label: all ? `Speed ${v}× on every clip` : `Speed ${v}×` });
+    refreshTrUI();
+  };
+  document.querySelectorAll('#spBtns button').forEach(b => b.onclick = () => setSpeed(+b.dataset.sp, false));
+  $('spApply').onclick = () => setSpeed(parseFloat($('spCustom').value), false);
+  $('spCustom').addEventListener('keydown', e => { if (e.key === 'Enter') setSpeed(parseFloat($('spCustom').value), false); });
+  $('spAll').onclick = () => setSpeed(parseFloat($('spCustom').value) || 1, true);
   // looks
   $('fxPreset').onchange = () => {
     const k = $('fxPreset').value;
@@ -1138,7 +1159,7 @@ function renderTimeline() {
     el.style.left = (c.start / d * 100) + '%';
     el.style.width = (c.length / d * 100) + '%';
     const nm = card ? (String(c.card.text || '').split('\n')[0].slice(0, 22) || c.card.bg.imgName || 'Card') : srcName(c.src);
-    el.textContent = `${card ? '▣ ' : ''}${nm} · ${fmtTime(c.length, false)}`;
+    el.textContent = `${card ? '▣ ' : ''}${nm}${c.speed && c.speed !== 1 ? ' · ' + c.speed + '×' : ''} · ${fmtTime(c.length, false)}`;
     el.title = card ? 'Title card / picture' : `${srcName(c.src)}: ${fmtTime(c.in, false)} → ${fmtTime(c.out, false)} of the original`;
     tl.appendChild(el);
   });
@@ -1578,8 +1599,8 @@ function limitSegments(segs, seconds) {
   const out = []; let left = seconds;
   for (const s of segs) {
     if (left <= 0) break;
-    const d = Math.min(s.e - s.s, left);
-    out.push({ ...s, e: s.s + d });
+    const d = Math.min(K.segDur(s), left);
+    out.push({ ...s, e: s.s + d * (s.speed || 1) });
     left -= d;
   }
   return out;
@@ -1593,7 +1614,7 @@ function showResult(kind, html) {
 const dur2 = s => (s >= 90 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`);
 
 const audSig = a => (a ? [a.codec, a.sampleRate, a.channels, a.asc ? Array.from(a.asc).join(',') : ''].join('|') : '');
-const segLen = segs => segs.reduce((a, x) => a + (x.e - x.s), 0);
+const segLen = segs => segs.reduce((a, x) => a + K.segDur(x), 0);
 
 // Decide how the sound is handled: copied untouched (fast), or processed (noise removal, mixing…).
 async function buildAudioPlan(segs, force = false) {
@@ -1605,8 +1626,9 @@ async function buildAudioPlan(segs, force = false) {
   const hasCard = segs.some(x => x.kind === 'card');
   const auds = probes.map(p => p.audio).filter(Boolean);
   const anyAudio = auds.length > 0;
-  const sameAAC = !hasCard && probes.every(p => p.audio && p.audio.isAAC) && new Set(probes.map(p => audSig(p.audio))).size === 1;
-  const untouched = !au.clean && !au.level && !au.mute && au.origVol >= 0.999 && inputs.length === 0;
+  const sped = segs.some(x => x.speed && x.speed !== 1);
+  const sameAAC = !hasCard && !sped && probes.every(p => p.audio && p.audio.isAAC) && new Set(probes.map(p => audSig(p.audio))).size === 1;
+  const untouched = !sped && !au.clean && !au.level && !au.mute && au.origVol >= 0.999 && inputs.length === 0;
   const nch = audioChannels(segs, inputs.some(i => i.buffer.numberOfChannels > 1));
   const base = { nch, settings: { clean: au.clean, wet, level: au.level, origGain: au.mute ? 0 : au.origVol }, overlays: [] };
   if (!anyAudio && !inputs.length) return { mode: 'none' };

@@ -2,6 +2,7 @@
 // Everything is streamed in small pieces, so a 45+ minute lecture never has to fit in memory at once.
 import { Muxer, ArrayBufferTarget, FileSystemWritableFileStreamTarget } from '../lib/mp4-muxer.mjs';
 
+import { TimeStretch } from './stretch.js';
 export const SR = 48000; // all processing happens at 48 kHz (what the noise-removal model needs)
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const abortErr = () => new DOMException('Cancelled', 'AbortError');
@@ -286,7 +287,7 @@ export async function runAudioPipeline({ probe, segments, total, settings, overl
         const a = seg.probe && seg.probe.audio;
         if (!a) {
           // this video has no sound: silence for its length (inserted voices/music still play over it)
-          let left = Math.round((seg.e - seg.s) * SR);
+          let left = Math.round((seg.e - seg.s) / (seg.speed || 1) * SR);
           while (left > 0) {
             if (signal && signal.aborted) throw abortErr();
             const n = Math.min(SR, left);
@@ -300,6 +301,7 @@ export async function runAudioPipeline({ probe, segments, total, settings, overl
         const read = readers.get(seg.probe.file), at = a.timescale;
         let failure = null;
         const resamplers = Array.from({ length: nch }, () => new Resampler(a.sampleRate, SR));
+        const stretch = seg.speed && seg.speed !== 1 ? new TimeStretch(nch, seg.speed) : null;
         const decoder = new AudioDecoder({
           output: ad => {
             try {
@@ -312,7 +314,7 @@ export async function runAudioPipeline({ probe, segments, total, settings, overl
                   ad.copyTo(arr, { planeIndex: Math.min(c, ch - 1), format: 'f32-planar' });
                   chans.push(resamplers[c].push(arr.subarray(i0, i1)));
                 }
-                if (chans[0].length) emit(chans);
+                if (chans[0].length) { const o = stretch ? stretch.push(chans) : chans; if (o[0].length) emit(o); }
               }
             } catch (e) { failure = failure || e; } finally { ad.close(); }
           },
@@ -340,6 +342,7 @@ export async function runAudioPipeline({ probe, segments, total, settings, overl
         await decoder.flush();
         decoder.close();
         if (failure) throw failure;
+        if (stretch) { const tail = stretch.flush(); if (tail[0].length) emit(tail); }
     }
     if (cleaners) {
       const tails = cleaners.map(c => c.flush());

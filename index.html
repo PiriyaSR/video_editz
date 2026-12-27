@@ -12,7 +12,7 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 5</span></div>
+  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 6b</span></div>
   <div class="top-actions">
     <button id="btnOpen" class="primary">Open video</button>
     <span id="chip" class="chip">No video loaded</span>
@@ -83,6 +83,7 @@
       <button data-tab="cards">Cards</button>
       <button data-tab="ov">Overlays</button>
       <button data-tab="hl">Highlight</button>
+      <button data-tab="tr">Transitions</button>
       <button data-tab="proj">Project</button>
       <button data-tab="exp">Export</button>
     </nav>
@@ -399,6 +400,51 @@
         </div>
         <div class="row wrap"><button id="hsDel" class="danger">Delete this</button></div>
       </div>
+    </div>
+
+    <div class="tab" id="tab-tr" hidden>
+      <h4>Transition between clips</h4>
+      <p class="muted small" id="trInfo">Open a video first.</p>
+      <div class="row wrap">
+        <label>Into this clip <select id="trType"></select></label>
+        <label>Length <input id="trDur" type="range" min="0.2" max="2" step="0.1" value="0.8"> <span id="trDurV">0.8 s</span></label>
+      </div>
+      <p class="muted small" id="trNote"></p>
+      <div class="row wrap">
+        <button id="trPreview">▶ Preview this cut</button>
+        <button id="trAll">Use on every cut</button>
+        <button id="trClear">Remove all transitions</button>
+      </div>
+      <h4>End of the video</h4>
+      <div class="row wrap">
+        <label>Finish with <select id="efType"><option value="none">nothing</option><option value="fade">fade to black</option><option value="white">flash to white</option></select></label>
+        <label>Length <input id="efDur" type="range" min="0.3" max="3" step="0.1" value="1"> <span id="efDurV">1 s</span></label>
+      </div>
+
+      <h4>Speed of the clip at the playhead</h4>
+      <p class="muted small">Slow motion or fast forward. The voice keeps its pitch. To change only part of a video, split it first (the parts become separate clips). Slowing down repeats frames, so very slow speeds look less smooth.</p>
+      <div class="row wrap" id="spBtns">
+        <button data-sp="0.25">0.25×</button><button data-sp="0.5">0.5×</button><button data-sp="0.75">0.75×</button><button data-sp="1">1× normal</button>
+        <button data-sp="1.25">1.25×</button><button data-sp="1.5">1.5×</button><button data-sp="2">2×</button><button data-sp="3">3×</button><button data-sp="4">4×</button>
+      </div>
+      <div class="row wrap">
+        <label>Other speed <input id="spCustom" type="number" min="0.25" max="4" step="0.05" value="1" style="width:80px"> ×</label>
+        <button id="spApply">Set</button><button id="spAll">Use on every clip</button>
+      </div>
+      <p class="muted small" id="spInfo"></p>
+
+      <h4>Look of the clip at the playhead</h4>
+      <p class="muted small">Colour effects for one clip (a video part, a title card or a slide).</p>
+      <div class="row wrap"><label>Style <select id="fxPreset"></select></label></div>
+      <div class="row wrap">
+        <label>Brightness <input id="fxBright" type="range" min="50" max="150"></label>
+        <label>Contrast <input id="fxContrast" type="range" min="50" max="150"></label>
+      </div>
+      <div class="row wrap">
+        <label>Colour <input id="fxSat" type="range" min="0" max="200"></label>
+        <label>Blur <input id="fxBlur" type="range" min="0" max="20"></label>
+      </div>
+      <div class="row wrap"><button id="fxAll">Use this look on every clip</button><button id="fxReset">Reset this clip</button></div>
     </div>
 
     <div class="tab" id="tab-proj" hidden>

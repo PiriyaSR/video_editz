@@ -6,6 +6,8 @@ import { renderFrame } from './render.js';
 import { drawCard } from './cards.js';
 import { makeReader, pickAudioCodec, encodeAudioTrack, SR } from './audio.js';
 import { frameOverlays, isActive } from './overlays.js';
+import { transitionAt } from './trans.js';
+import { segDur } from './clips.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -237,7 +239,7 @@ export async function exportVideo(opts) {
   const feeds = new Map();
   const closeFeeds = () => { for (const f of feeds.values()) f.close(); feeds.clear(); };
   for (const o of project.overlays || []) {
-    if (o.type !== 'pip' || o.start >= segments.reduce((q, x) => q + (x.e - x.s), 0)) continue;
+    if (o.type !== 'pip' || o.start >= segments.reduce((q, x) => q + segDur(x), 0)) continue;
     const pr = pipProbes && pipProbes.get(o.src);
     if (!pr || !pr.ok) continue;
     const sup = await VideoDecoder.isConfigSupported({ codec: pr.video.codec, codedWidth: pr.video.codedW, codedHeight: pr.video.codedH, description: pr.video.description }).catch(() => ({ supported: false }));
@@ -257,6 +259,16 @@ export async function exportVideo(opts) {
     return frameOverlays(project, T, o => got.get(o.id) || null, cardImages || new Map());
   }
   let chain = Promise.resolve(), pending = 0;
+  const nextCanvas = new OffscreenCanvas(W, H), nextCtx = nextCanvas.getContext('2d');
+  function trFor(T) {
+    const tr = transitionAt(project, T);
+    if (tr && tr.type === 'dissolve') {
+      const n = tr.next;
+      drawCard(nextCtx, W, H, n.card, n.in / Math.max(0.001, n.card.dur || (n.out - n.in)), cardImages);
+      tr.nextCv = nextCanvas;
+    }
+    return tr;
+  }
 
   const decoder = probe ? new VideoDecoder({ output: onFrame, error: e => { failure = failure || e; } }) : null;
   let curProbe = probe;
@@ -266,7 +278,7 @@ export async function exportVideo(opts) {
   const readerFor = (m, f) => { if (!m.has(f)) m.set(f, makeReader(f)); return m.get(f); };
   let readVideo = probe ? readerFor(vReaders, probe.file) : null;
   let readAudio = probe ? readerFor(aReaders, probe.file) : null;
-  const total = segments.reduce((s, x) => s + (x.e - x.s), 0);
+  const total = segments.reduce((s, x) => s + segDur(x), 0);
   const t0 = performance.now();
   let outOffset = 0;               // seconds, start of the current segment on the output timeline
   let seg = null;
@@ -285,12 +297,14 @@ export async function exportVideo(opts) {
       const startUs = seg.s * 1e6, endUs = seg.e * 1e6;
       const tsUs = frame.timestamp - v.offset * 1e6;
       if (tsUs < startUs - 500 || tsUs >= endUs) return;
-      const outUs = Math.round((tsUs - startUs) + outOffset * 1e6);
-      if (minGapUs && outUs - lastOutUs < minGapUs) return;
+      const sp = seg.speed || 1;
+      const outUs = Math.round((tsUs - startUs) / sp + outOffset * 1e6);
+      const gap = sp > 1 ? Math.max(minGapUs, 1e6 / (encCfg.framerate || 30) * 0.9) : minGapUs;
+      if (gap && outUs - lastOutUs < gap) return;
       const T = outUs / 1e6;
       const ovs = hasPip ? await overlaysFor(T) : overlaysSync(T);
-      renderFrame(ctx, W, H, frame, v.dispW, v.dispH, v.rotation, project, resources, T, ovs);
-      const vf = new VideoFrame(canvas, { timestamp: outUs, duration: frame.duration || undefined });
+      renderFrame(ctx, W, H, frame, v.dispW, v.dispH, v.rotation, project, resources, T, ovs, trFor(T));
+      const vf = new VideoFrame(canvas, { timestamp: outUs, duration: frame.duration ? Math.round(frame.duration / sp) : undefined });
       const key = outUs - lastKeyUs >= 2e6;
       if (key) lastKeyUs = outUs;
       encoder.encode(vf, { keyFrame: key });
@@ -341,7 +355,7 @@ export async function exportVideo(opts) {
       const local = i / outFps, outUs = Math.round((outOffset + local) * 1e6);
       drawCard(cardCtx, W, H, sg.card, (sg.s + local) / Math.max(0.001, sg.card.dur || d), cardImages);
       const ovs = hasPip ? await overlaysFor(outOffset + local) : overlaysSync(outOffset + local);
-      renderFrame(ctx, W, H, cardCanvas, W, H, 0, project, resources, outOffset + local, ovs);
+      renderFrame(ctx, W, H, cardCanvas, W, H, 0, project, resources, outOffset + local, ovs, trFor(outOffset + local));
       const vf = new VideoFrame(canvas, { timestamp: outUs, duration: Math.round(1e6 / outFps) });
       const key = outUs - lastKeyUs >= 2e6;
       if (key) lastKeyUs = outUs;
@@ -401,7 +415,7 @@ export async function exportVideo(opts) {
         await flushAudioQueue();
       }
       if (k % 15 === 0 && onProgress) {
-        const done = Math.max(0, Math.min(total, outOffset + (s.cts / ts - v.offset - sg.s)));
+        const done = Math.max(0, Math.min(total, outOffset + (s.cts / ts - v.offset - sg.s) / (sg.speed || 1)));
         onProgress({ done, total, elapsed: (performance.now() - t0) / 1000 });
         await sleep(0);
       }
@@ -410,7 +424,7 @@ export async function exportVideo(opts) {
     await chain;
     if (failure) throw failure;
     if (a) { pumpAudio(Infinity); await flushAudioQueue(); }
-    outOffset += sg.e - sg.s;
+    outOffset += segDur(sg);
   }
 
   try {
