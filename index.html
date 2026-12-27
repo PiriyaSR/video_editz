@@ -49,6 +49,7 @@
 
     <div class="seekwrap"><input type="range" id="seek" min="0" max="1" step="0.01" value="0"></div>
 
+    <div id="fxlane" hidden title="Drawings, pictures and groups on the video. Click to select, drag to move, drag an edge to change the length."><div id="fxinner"><div id="fxPlayhead"></div></div></div>
     <div id="tl" title="Click a clip to jump to it"><div id="playhead"></div></div>
     <div id="missing" class="missing"></div>
 
@@ -374,6 +375,38 @@
         <label>Sticker <select id="hlEmoji"><option>⭐</option><option>❗</option><option>❓</option><option>✅</option><option>❌</option><option>👉</option><option>👍</option><option>🔥</option><option>💡</option><option>⚠️</option><option>😀</option><option>🎉</option></select></label>
       </div>
       <p class="muted small" id="hlHint">Pick a tool above, then drag on the preview.</p>
+      <h4>Groups: one time for several drawings</h4>
+      <p class="muted small">Tick the drawings or pictures you want together, <b>in the order you want them to appear</b> (the number shows the order). Then make a group: you set one start and length for all of them.</p>
+      <div id="grPick" class="ovlist"></div>
+      <div class="row wrap">
+        <button id="grMake" class="primary">Group the ticked ones</button>
+        <button id="grPickUndo">Undo last tick</button>
+        <button id="grPickClear">Clear ticks</button>
+      </div>
+      <p class="muted small" id="grMsg"></p>
+      <div id="grList" class="ovlist"></div>
+      <div id="grEditor" hidden>
+        <h4>Group: <span id="grName"></span></h4>
+        <div class="row wrap">
+          <label>Name <input id="grNameIn" type="text" style="width:140px"></label>
+        </div>
+        <div class="row wrap">
+          <label>Starts at (s) <input id="grStart" type="number" min="0" step="0.1" style="width:80px"></label>
+          <button id="grNow">⏱ now</button>
+          <label>Lasts (s) <input id="grLen" type="number" min="0.4" step="0.1" style="width:80px"></label>
+          <button id="grToEnd">to the end</button>
+        </div>
+        <div class="row wrap"><label>How they appear <select id="grMode"></select></label></div>
+        <p class="muted small">Order (first appears first):</p>
+        <div id="grMembers" class="ovlist"></div>
+        <div class="row wrap">
+          <button id="grReverse">⇅ Reverse order</button>
+          <button id="grReorder">Set order by clicking…</button>
+          <button id="grReorderUndo" hidden>Undo last click</button>
+          <button id="grReorderCancel" hidden>Cancel</button>
+        </div>
+        <div class="row wrap"><button id="grUngroup">Ungroup (keep the drawings)</button><button id="grDelete" class="danger">Delete group and its drawings</button></div>
+      </div>
       <h4>On the timeline</h4>
       <div id="hlList" class="ovlist"></div>
       <div id="hlEditor" hidden>

@@ -146,3 +146,15 @@ button.recording{background:#b3261e;border-color:#e5484d;color:#fff}
 #hlTools button.active{background:#2563eb;border-color:#60a5fa;color:#fff}
 #preview,#canvasWrap{user-select:none;-webkit-user-select:none;-webkit-user-drag:none}
 #spBtns button.active{background:#2563eb;border-color:#60a5fa;color:#fff}
+
+#fxlane{position:relative;margin-top:6px;background:#0004;border-radius:8px;overflow-x:hidden;overflow-y:auto;max-height:96px}
+#fxinner{position:relative;width:100%}
+.fxbar{position:absolute;height:15px;border-radius:4px;font-size:10px;line-height:15px;padding:0 5px;color:#fff;text-shadow:0 1px 2px #000c;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;box-sizing:border-box;cursor:grab;border:1px solid #000a;touch-action:none}
+.fxbar.g{background:transparent!important;border:1.5px dashed #fff;color:#fff;font-weight:600}
+.fxbar.sel{outline:2px solid #fff;outline-offset:1px;z-index:2}
+.fxbar::before,.fxbar::after{content:"";position:absolute;top:0;bottom:0;width:5px;cursor:ew-resize}
+.fxbar::before{left:0}.fxbar::after{right:0}
+#fxPlayhead{position:absolute;top:0;bottom:0;width:2px;background:#fff;pointer-events:none;z-index:3}
+.ovlist .orow .nb{min-width:20px;height:20px;border-radius:10px;background:#2563eb;color:#fff;font-size:12px;text-align:center;line-height:20px;font-weight:700}
+.ovlist .orow .nb.off{background:#fff2;color:#fff8}
+.ovlist .orow button{padding:0 6px}

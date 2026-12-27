@@ -11,6 +11,7 @@ import { images, importImageFile, ensureImage } from './images.js';
 import * as OV from './overlays.js';
 import * as M from './marks.js';
 import * as TR from './trans.js';
+import * as G from './groups.js';
 import { prepareOverlays, audioChannels, exportAudioOnly, pickAudioCodec, SR } from './audio.js';
 
 const $ = id => document.getElementById(id);
@@ -59,6 +60,7 @@ function defaultProject(duration) {
       enabled: true, script: '', cues: [],
       style: { size: 5.2, pos: 'bottom', margin: 6, color: '#ffffff', bgOpacity: 0.55, font: 'Nirmala UI', bold: true, outline: false },
     },
+    groups: [], // drawings/pictures that share one time (groups.js)
     endFade: null, // { type, dur }: the video fades out at its end
     overlays: [], // pictures / memes / GIFs and the inset video, see overlays.js
     audio: { origVol: 1, mute: false, clean: false, strength: 'strong', level: false, clips: [] },
@@ -174,6 +176,7 @@ function recalc() {
     : state.cutStart !== null ? `Removal starts at ${fmtTime(state.cutStart, false)}: move to where it ends and press C`
     : `${p.clips.length} clip${p.clips.length === 1 ? '' : 's'} · ${nSrc} video${nSrc === 1 ? '' : 's'}`;
   $('editedLabel').textContent = state.file ? `Edited length ${fmtTime(state.duration, false)}` : '';
+  G.syncGroups(p);
   renderOverlays();
   refreshTrUI();
   layoutCanvas();
@@ -518,6 +521,7 @@ function updateTransport(t) {
   if (!state.dragging) $('seek').value = t;
   const d = state.duration || 0;
   $('playhead').style.left = (d ? Math.min(100, t / d * 100) : 0) + '%';
+  if ($('fxPlayhead')) $('fxPlayhead').style.left = (d ? Math.min(100, t / d * 100) : 0) + '%';
   const sel = state.file ? curIdx() : -1;
   if (sel !== state.lastSel) {
     state.lastSel = sel;
@@ -596,12 +600,15 @@ function withStep(label, fn) {
   if (state.exporting) return;
   state.hist.items[state.hist.pos].snap = snapshot();
   fn();
+  G.syncGroups(P());
   histPush(label);
   recalc(); renderOverlays(); changed(); updateUndoButtons(); histSaveSoon();
 }
 function renderOverlays() {
   const list = $('ovList');
   if (!list) return;
+  if (state.selOv && state.selOv !== state.lastSelOv) state.selGrp = null; // picking a drawing leaves the group
+  state.lastSelOv = state.selOv;
   const sel = ovById(state.selOv);
   if (!sel) state.selOv = null;
   const fill = (box, items, icon) => {
@@ -618,6 +625,8 @@ function renderOverlays() {
       box.appendChild(r);
     });
   };
+  renderGroups();
+  renderLanes();
   const all = P().overlays;
   fill(list, all.filter(o => !M.isMark(o)), o => (o.type === 'pip' ? '🎞' : '🖼'));
   fill($('hlList'), all.filter(M.isMark), o => MARK_ICON[o.type]);
@@ -654,6 +663,194 @@ function renderOverlays() {
   } else { setv('ovRot', Math.round(o.rot || 0)); setv('ovAnim', o.anim); }
 }
 const MARK_ICON = { arrow: '➜', pen: '✏', box: '▭', oval: '◯', spot: '🔦', ripple: '👆', sticker: '⭐', zoom: '🔍' };
+// ---- groups + the strip above the timeline ----
+const grById = id => P().groups.find(g => g.id === id);
+const ovIcon = o => (o.type === 'pip' ? '🎞' : o.type === 'image' ? '🖼' : MARK_ICON[o.type]);
+function renderGroups() {
+  if (!$('grPick')) return;
+  const p = P();
+  // 1) things that can be ticked (not yet in a group; no inset videos)
+  const pick = $('grPick'); pick.textContent = '';
+  state.pick = (state.pick || []).filter(id => { const o = ovById(id); return o && !o.grp && o.type !== 'pip'; });
+  const free = p.overlays.filter(o => !o.grp && o.type !== 'pip').sort((a, b) => a.start - b.start);
+  if (!free.length) { const m = document.createElement('p'); m.className = 'muted small'; m.textContent = 'Draw or add something first; drawings that are not in a group appear here.'; pick.appendChild(m); }
+  free.forEach(o => {
+    const n = state.pick.indexOf(o.id) + 1;
+    const r = document.createElement('div'); r.className = 'orow' + (n ? ' sel' : '');
+    const nb = document.createElement('span'); nb.className = 'nb' + (n ? '' : ' off'); nb.textContent = n || '○';
+    const b = document.createElement('span'); b.textContent = `${ovIcon(o)} ${o.name}`;
+    const c = document.createElement('span'); c.className = 't'; c.textContent = `${fmtTime(o.start, false)} – ${fmtTime(o.start + o.len, false)}`;
+    r.append(nb, b, c);
+    r.onclick = () => { const i = state.pick.indexOf(o.id); if (i >= 0) state.pick.splice(i, 1); else state.pick.push(o.id); renderGroups(); };
+    pick.appendChild(r);
+  });
+  $('grMake').disabled = state.pick.length < 2;
+  $('grPickUndo').disabled = !state.pick.length; $('grPickClear').disabled = !state.pick.length;
+  $('grMsg').textContent = state.pick.length === 1 ? 'Tick at least one more.' : '';
+  // 2) the groups
+  const gl = $('grList'); gl.textContent = '';
+  p.groups.slice().sort((a, b) => a.start - b.start).forEach(g => {
+    const r = document.createElement('div'); r.className = 'orow' + (g.id === state.selGrp ? ' sel' : '');
+    const a = document.createElement('span'), b = document.createElement('span'), c = document.createElement('span');
+    a.textContent = '▣'; b.textContent = `${g.name} (${g.order.length})`; c.className = 't'; c.textContent = `${fmtTime(g.start, false)} – ${fmtTime(g.start + g.len, false)}`;
+    r.append(a, b, c);
+    r.onclick = () => { state.selGrp = g.id; state.selOv = null; state.reorder = null; player.pause(); player.seek(clamp(g.start + 0.05, 0, state.duration)); renderOverlays(); state.dirty = true; };
+    gl.appendChild(r);
+  });
+  // 3) the selected group
+  const g = grById(state.selGrp);
+  if (!g) state.selGrp = null;
+  $('grEditor').hidden = !g;
+  if (!g) return;
+  $('grName').textContent = g.name;
+  const setv = (id, v) => { const e = $(id); if (document.activeElement !== e) e.value = v; };
+  setv('grNameIn', g.name); setv('grStart', g.start.toFixed(2)); setv('grLen', g.len.toFixed(2)); setv('grMode', g.mode);
+  const mb = $('grMembers'); mb.textContent = '';
+  const ro = state.reorder;
+  g.order.forEach((id, i) => {
+    const o = ovById(id); if (!o) return;
+    const r = document.createElement('div'); r.className = 'orow';
+    const shown = ro ? ro.indexOf(id) + 1 : i + 1;
+    const nb = document.createElement('span'); nb.className = 'nb' + (shown ? '' : ' off'); nb.textContent = shown || '○';
+    const b = document.createElement('span'); b.textContent = `${ovIcon(o)} ${o.name}`;
+    r.append(nb, b);
+    if (ro) {
+      r.onclick = () => {
+        if (ro.includes(id)) return;
+        ro.push(id);
+        if (ro.length === g.order.length) { const newOrder = [...ro]; state.reorder = null; withStep('Changed the order', () => { g.order = newOrder; G.applyGroup(P(), g); }); }
+        else renderGroups();
+      };
+    } else {
+      const up = document.createElement('button'), dn = document.createElement('button'), x = document.createElement('button');
+      up.textContent = '▲'; dn.textContent = '▼'; x.textContent = '✕'; x.title = 'Take out of the group';
+      up.disabled = i === 0; dn.disabled = i === g.order.length - 1;
+      const swap = j => withStep('Changed the order', () => { const a = g.order; [a[i], a[j]] = [a[j], a[i]]; G.applyGroup(P(), g); });
+      up.onclick = e => { e.stopPropagation(); swap(i - 1); };
+      dn.onclick = e => { e.stopPropagation(); swap(i + 1); };
+      x.onclick = e => { e.stopPropagation(); withStep('Took one out of the group', () => { g.order.splice(i, 1); delete o.grp; if (g.order.length) G.applyGroup(P(), g); }); };
+      const sp = document.createElement('span'); sp.className = 't';
+      sp.append(up, dn, x);
+      r.append(sp);
+      r.onclick = () => { state.selOv = id; state.selGrp = g.id; player.pause(); player.seek(clamp(o.start + 0.05, 0, state.duration)); state.dirty = true; };
+    }
+    mb.appendChild(r);
+  });
+  $('grReorder').hidden = !!ro; $('grReverse').hidden = !!ro;
+  $('grReorderUndo').hidden = !ro; $('grReorderCancel').hidden = !ro;
+  if (ro) { const m = document.createElement('p'); m.className = 'muted small'; m.textContent = `Click them in the order you want (${ro.length} of ${g.order.length}).`; mb.appendChild(m); }
+}
+// the strip above the timeline: one bar per drawing / picture / inset video, dashed bars for groups
+function ovColor(o) {
+  if (o.type === 'pip') return '#6366f1';
+  if (o.type === 'image') return '#0d9488';
+  if (o.type === 'zoom') return '#475569';
+  if (o.type === 'spot') return '#64748b';
+  return o.color || '#eab308';
+}
+function renderLanes() {
+  const box = $('fxlane');
+  if (!box) return;
+  const p = P(), d = state.duration;
+  const items = [];
+  p.groups.forEach(g => items.push({ kind: 'g', id: g.id, start: g.start, len: g.len, label: '▣ ' + g.name }));
+  p.overlays.forEach(o => items.push({ kind: 'o', id: o.id, start: o.start, len: o.len, label: `${ovIcon(o)} ${o.name}`, color: ovColor(o) }));
+  box.hidden = !items.length || !d || !state.file;
+  const inner = $('fxinner');
+  inner.querySelectorAll('.fxbar').forEach(n => n.remove());
+  if (box.hidden) return;
+  items.sort((a, b) => a.start - b.start || (a.kind === 'g' ? -1 : 1));
+  const ends = [];
+  items.forEach(it => {
+    let l = ends.findIndex(e => e <= it.start + 0.001);
+    if (l < 0) { l = ends.length; ends.push(0); }
+    ends[l] = it.start + it.len;
+    const el = document.createElement('div');
+    el.className = 'fxbar' + (it.kind === 'g' ? ' g' : '') + ((it.kind === 'g' ? it.id === state.selGrp : it.id === state.selOv) ? ' sel' : '');
+    el.dataset.kind = it.kind; el.dataset.id = it.id;
+    el.style.left = (it.start / d * 100) + '%';
+    el.style.width = Math.max(0.8, it.len / d * 100) + '%';
+    el.style.top = (l * 17 + 3) + 'px';
+    if (it.color) el.style.background = it.color;
+    el.textContent = it.label;
+    el.title = `${it.label} · ${fmtTime(it.start, false)} – ${fmtTime(it.start + it.len, false)}`;
+    inner.appendChild(el);
+  });
+  inner.style.height = (ends.length * 17 + 6) + 'px';
+}
+function bindGroups() {
+  $('grMake').onclick = () => {
+    const ids = [...state.pick];
+    if (ids.length < 2) return;
+    const mem = ids.map(ovById);
+    const a = Math.min(...mem.map(o => o.start)), b = Math.max(...mem.map(o => o.start + o.len));
+    const g = G.newGroup(`Group ${P().groups.length + 1}`, ids, a, Math.max(b - a, 0.8 * ids.length));
+    state.pick = [];
+    withStep(`Grouped ${ids.length} items`, () => { P().groups.push(g); G.applyGroup(P(), g); state.selGrp = g.id; state.selOv = null; });
+  };
+  $('grPickUndo').onclick = () => { state.pick.pop(); renderGroups(); };
+  $('grPickClear').onclick = () => { state.pick = []; renderGroups(); };
+  const sel = () => grById(state.selGrp);
+  const num = (id, d) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : d; };
+  const edit = (label, fn) => { const g = sel(); if (g) withStep(label, () => { fn(g); G.applyGroup(P(), g); }); };
+  Object.entries(G.MODES).forEach(([k, v]) => $('grMode').add(new Option(v, k)));
+  $('grNameIn').addEventListener('change', () => { const g = sel(); if (g) withStep('Renamed group', () => { g.name = $('grNameIn').value.trim() || g.name; }); });
+  $('grStart').addEventListener('change', () => edit('Group start time', g => { g.start = Math.max(0, num('grStart', g.start)); }));
+  $('grLen').addEventListener('change', () => edit('Group length', g => { g.len = Math.max(0.4, num('grLen', g.len)); }));
+  $('grNow').onclick = () => edit('Group start time', g => { g.start = player.currentTime; });
+  $('grToEnd').onclick = () => edit('Group length', g => { g.len = Math.max(0.4, state.duration - g.start); });
+  $('grMode').addEventListener('change', () => edit('How the group appears', g => { g.mode = $('grMode').value; }));
+  $('grReverse').onclick = () => edit('Reversed the order', g => { g.order.reverse(); });
+  $('grReorder').onclick = () => { state.reorder = []; renderGroups(); };
+  $('grReorderUndo').onclick = () => { if (state.reorder) state.reorder.pop(); renderGroups(); };
+  $('grReorderCancel').onclick = () => { state.reorder = null; renderGroups(); };
+  $('grUngroup').onclick = () => { const g = sel(); if (g) withStep('Ungrouped', () => { g.order.forEach(id => { const o = ovById(id); if (o) delete o.grp; }); P().groups = P().groups.filter(x => x !== g); state.selGrp = null; }); };
+  $('grDelete').onclick = () => { const g = sel(); if (g && confirm(`Delete the group “${g.name}” and its ${g.order.length} drawings?`)) withStep('Deleted a group', () => { const ids = new Set(g.order); P().overlays = P().overlays.filter(o => !ids.has(o.id)); P().groups = P().groups.filter(x => x !== g); state.selGrp = null; state.selOv = null; }); };
+
+  // ---- strip above the timeline: select, move, resize ----
+  const inner = $('fxinner');
+  let drag = null;
+  inner.addEventListener('pointerdown', ev => {
+    const bar = ev.target.closest('.fxbar');
+    if (!bar || !state.duration) return;
+    const r = bar.getBoundingClientRect(), x = ev.clientX - r.left;
+    const kind = bar.dataset.kind, id = bar.dataset.id;
+    const it = kind === 'g' ? grById(id) : ovById(id);
+    if (!it) return;
+    drag = { kind, id, it, mode: x < 6 ? 'l' : (x > r.width - 6 ? 'r' : 'm'), x0: ev.clientX, s0: it.start, l0: it.len, pre: snapshot(), moved: false, w: inner.getBoundingClientRect().width };
+    inner.setPointerCapture(ev.pointerId);
+    ev.preventDefault();
+  });
+  inner.addEventListener('pointermove', ev => {
+    if (!drag) return;
+    const dx = ev.clientX - drag.x0;
+    if (!drag.moved && Math.abs(dx) < 3) return;
+    drag.moved = true;
+    const dt = dx / drag.w * state.duration, it = drag.it, end0 = drag.s0 + drag.l0;
+    if (drag.mode === 'm') it.start = Math.max(0, drag.s0 + dt);
+    else if (drag.mode === 'l') { it.start = Math.min(end0 - 0.3, Math.max(0, drag.s0 + dt)); it.len = end0 - it.start; }
+    else it.len = Math.max(0.3, drag.l0 + dt);
+    it.start = Math.round(it.start * 100) / 100; it.len = Math.round(it.len * 100) / 100;
+    if (drag.kind === 'g') G.applyGroup(P(), it); else G.syncGroups(P());
+    changed(); renderLanes(); state.dirty = true;
+  });
+  const end = () => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    if (d.moved) {
+      state.hist.items[state.hist.pos].snap = d.pre;
+      histPush(d.kind === 'g' ? 'Moved a group on the timeline' : 'Moved on the timeline');
+      updateUndoButtons(); histSaveSoon(); renderOverlays();
+    } else {
+      if (d.kind === 'g') { state.selGrp = d.id; state.selOv = null; document.querySelector('.tabs button[data-tab=hl]').click(); }
+      else { state.selOv = d.id; state.selGrp = null; document.querySelector(`.tabs button[data-tab=${d.it.type === 'pip' || d.it.type === 'image' ? 'ov' : 'hl'}]`).click(); }
+      player.pause(); player.seek(clamp(d.it.start + 0.05, 0, state.duration));
+      renderOverlays(); state.dirty = true;
+    }
+  };
+  inner.addEventListener('pointerup', end);
+  inner.addEventListener('pointercancel', end);
+}
 function addOverlay(o, label) {
   withStep(label, () => { P().overlays.push(o); state.selOv = o.id; });
   document.querySelector('.tabs button[data-tab=ov]').click();
@@ -1020,7 +1217,7 @@ function bindCards() {
 
 function snapshot() {
   const p = P();
-  return JSON.stringify({ clips: p.clips, cues: p.captions.cues, aud: p.audio.clips, ov: p.overlays, ef: p.endFade, sources: p.sources });
+  return JSON.stringify({ clips: p.clips, cues: p.captions.cues, aud: p.audio.clips, ov: p.overlays, gr: p.groups, ef: p.endFade, sources: p.sources });
 }
 
 // ---- history: every timeline edit is a step you can jump back to; checkpoints are named steps ----
@@ -1081,7 +1278,7 @@ function renderHistory() {
 }
 function applySnapshot(str) {
   const d = JSON.parse(str), p = P();
-  p.clips = d.clips; p.captions.cues = d.cues; p.audio.clips = d.aud; p.overlays = d.ov || []; p.endFade = d.ef || null;
+  p.clips = d.clips; p.captions.cues = d.cues; p.audio.clips = d.aud; p.overlays = d.ov || []; p.groups = d.gr || []; p.endFade = d.ef || null;
   // sources only ever grow, so keep any that were added since (their clips may come back later)
   const have = new Set(p.sources.map(x => x.id));
   d.sources.forEach(x => { if (!have.has(x.id)) p.sources.push(x); });
@@ -1148,6 +1345,7 @@ function commit(newClips, opts = {}) {
 }
 
 function renderTimeline() {
+  renderLanes();
   const tl = $('tl');
   tl.querySelectorAll('.clipblk,.pend').forEach(n => n.remove());
   const d = state.duration;
@@ -1831,7 +2029,7 @@ function isTyping(el) { return el && (el.tagName === 'INPUT' && el.type !== 'ran
 
 function init() {
   initFormat(); initWatermarkUI();
-  bindFormat(); bindWatermark(); bindCaptions(); bindExport(); bindTimeline(); bindCards(); bindOverlays(); bindMarks(); bindTransitions(); renderOverlays(); updateUndoButtons();
+  bindFormat(); bindWatermark(); bindCaptions(); bindExport(); bindTimeline(); bindCards(); bindOverlays(); bindMarks(); bindTransitions(); bindGroups(); renderOverlays(); updateUndoButtons();
   applyProjectToUI();
   recalc();
   layoutCanvas();
