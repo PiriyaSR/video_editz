@@ -1913,7 +1913,10 @@ async function runAudioOnly() {
   }
 }
 
+const BASE_TITLE = 'Lecture Video Editor';
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !state.exporting && document.title !== BASE_TITLE) document.title = BASE_TITLE; });
 async function runExport(bench) {
+  let res_ok = false, res_fail = false;
   if (state.exporting) return;
   const prob = exportProblem();
   if (prob) { showResult('err', prob); return; }
@@ -1966,13 +1969,15 @@ async function runExport(bench) {
       onStage: msg => { $('progText').textContent = msg; $('progBar').style.width = '0%'; },
       onProgress: ({ done, total: tt, elapsed, stage }) => {
         const frac = tt ? done / tt : 0;
-        if (stage === 'sound') { $('progBar').style.width = (frac * 100).toFixed(1) + '%'; $('progText').textContent = `Processing the sound… ${(frac * 100).toFixed(0)}%`; return; }
+        if (stage === 'sound') { $('progBar').style.width = (frac * 100).toFixed(1) + '%'; $('progText').textContent = `Processing the sound… ${(frac * 100).toFixed(0)}%`; document.title = `⏳ Sound ${(frac * 100).toFixed(0)}% · ${BASE_TITLE}`; return; }
         $('progBar').style.width = (frac * 100).toFixed(1) + '%';
         const speed = done / Math.max(0.5, elapsed);
         const eta = speed > 0 ? (tt - done) / speed : 0;
+        document.title = `⏳ ${(frac * 100).toFixed(0)}% · ${dur2(eta)} left · ${BASE_TITLE}`;
         $('progText').textContent = `${(frac * 100).toFixed(0)}% · ${fmtTime(done, false)} of ${fmtTime(tt, false)} · ${speed.toFixed(1)}× real-time · about ${dur2(eta)} left`;
       },
     });
+    res_ok = !bench;
     const speed = res.speed.toFixed(1);
     const hw = res.hardware === 'prefer-hardware' ? 'graphics chip' : 'software';
     if (bench) {
@@ -1987,12 +1992,14 @@ async function runExport(bench) {
           : (audioPlan.note ? ' (No sound: ' + audioPlan.note + ')' : ' (No sound in this export.)')));
     }
   } catch (err) {
+    res_fail = !(err && err.name === 'AbortError');
     if (err && err.name === 'AbortError') showResult('err', 'Export cancelled.');
     else showResult('err', 'Export failed: ' + (err && err.message ? err.message : err));
     console.error(err);
   } finally {
     window.removeEventListener('beforeunload', beforeUnload);
     document.removeEventListener('visibilitychange', hiddenNote);
+    document.title = res_ok ? `✅ Export done · ${BASE_TITLE}` : (res_fail ? `⚠ Export stopped · ${BASE_TITLE}` : BASE_TITLE);
     try { if (wake) wake.release(); } catch (e) { /* ignore */ }
     state.exporting = false;
     state.abort = null;
