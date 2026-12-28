@@ -12,11 +12,12 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 6b</span></div>
+  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 6c</span></div>
   <div class="top-actions">
     <button id="btnOpen" class="primary">Open video</button>
     <span id="chip" class="chip">No video loaded</span>
     <span id="saved" class="saved"></span>
+    <button id="btnGuide" class="ghost" title="Guided tour, what each tab does, and how to ask Claude for changes">❓ Guide</button>
     <button id="btnBackup" class="ghost" title="Download all your watermarks, editing settings and added voices as one small file (no videos)">Save backup</button>
     <button id="btnRestore" class="ghost" title="Load a backup file (.zip, or an older .json)">Load backup</button>
   </div>
@@ -555,6 +556,22 @@
     </div>
   </aside>
 </main>
+
+<button id="panelToggle" class="ptoggle" title="Hide the tools (T)">⮞</button>
+
+<div id="guide" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head"><b>Guide</b>
+      <span class="gtabs"><button class="gtab on" data-g="tour">Quick tour</button><button class="gtab" data-g="tabs">What each tab does</button><button class="gtab" data-g="ask">How to ask Claude</button><button class="gtab" data-g="keys">Shortcuts</button></span>
+      <button id="guideClose" class="ghost">✕</button></div>
+    <div id="guideBody" class="modal-body"></div>
+  </div>
+</div>
+<div id="tour" hidden>
+  <div id="tourHl"></div>
+  <div id="tourCard"><b id="tourTitle"></b><p id="tourText"></p>
+    <div class="row"><button id="tourBack">◀ Back</button><button id="tourNext" class="primary">Next ▶</button><button id="tourClose" class="ghost">Close</button></div></div>
+</div>
 
 <script src="lib/mp4box.all.min.js"></script>
 <script type="module" src="js/app.js"></script>

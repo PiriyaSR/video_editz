@@ -158,3 +158,29 @@ button.recording{background:#b3261e;border-color:#e5484d;color:#fff}
 .ovlist .orow .nb{min-width:20px;height:20px;border-radius:10px;background:#2563eb;color:#fff;font-size:12px;text-align:center;line-height:20px;font-weight:700}
 .ovlist .orow .nb.off{background:#fff2;color:#fff8}
 .ovlist .orow button{padding:0 6px}
+
+/* tools panel toggle */
+.ptoggle{position:fixed;top:50%;right:396px;transform:translateY(-50%);z-index:30;width:30px;height:56px;padding:0;border-radius:15px 0 0 15px;background:var(--panel2);font-size:16px;line-height:1;transition:right .15s}
+body.panel-hidden .ptoggle{right:0;width:38px;height:44px;font-size:20px;background:var(--accent);border-color:var(--accent2);color:#fff}
+body.panel-hidden main{grid-template-columns:minmax(0,1fr)}
+body.panel-hidden #panel{display:none}
+@media (max-width:980px){.ptoggle{right:0;top:auto;bottom:16px;transform:none;border-radius:15px 0 0 15px}}
+/* guide */
+.modal{position:fixed;inset:0;background:#000a;z-index:50;display:flex;align-items:center;justify-content:center;padding:16px}
+.modal[hidden]{display:none}
+.modal-card{background:var(--panel);border:1px solid var(--line);border-radius:12px;width:min(760px,100%);max-height:88vh;display:flex;flex-direction:column}
+.modal-head{display:flex;gap:10px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.gtabs{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+.gtab.on{background:var(--accent);border-color:var(--accent2);color:#fff}
+.modal-body{padding:14px;overflow:auto}
+.grow{padding:5px 0;border-bottom:1px solid var(--line)}
+.cheat{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0;background:var(--panel2)}
+.cheat pre{white-space:pre-wrap;margin:6px 0;font:13px/1.4 inherit}
+.gtable td{padding:4px 12px 4px 0;border-bottom:1px solid var(--line)}
+.gtable td:first-child{font-weight:600;white-space:nowrap}
+#tour{position:fixed;inset:0;z-index:60;pointer-events:none}
+#tour[hidden]{display:none}
+#tourHl{position:fixed;border:2px solid #fff;border-radius:10px;box-shadow:0 0 0 9999px #000a;transition:all .2s}
+#tourCard{position:fixed;width:320px;background:var(--panel);border:1px solid var(--accent);border-radius:10px;padding:12px;pointer-events:auto;z-index:61}
+#tourCard p{margin:6px 0 10px}
+#tourCard .row{display:flex;gap:6px}

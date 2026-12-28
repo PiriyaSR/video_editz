@@ -12,6 +12,7 @@ import * as OV from './overlays.js';
 import * as M from './marks.js';
 import * as TR from './trans.js';
 import * as G from './groups.js';
+import { bindGuide, bindPanelToggle } from './guide.js';
 import { prepareOverlays, audioChannels, exportAudioOnly, pickAudioCodec, SR } from './audio.js';
 
 const $ = id => document.getElementById(id);
@@ -2029,7 +2030,9 @@ function isTyping(el) { return el && (el.tagName === 'INPUT' && el.type !== 'ran
 
 function init() {
   initFormat(); initWatermarkUI();
-  bindFormat(); bindWatermark(); bindCaptions(); bindExport(); bindTimeline(); bindCards(); bindOverlays(); bindMarks(); bindTransitions(); bindGroups(); renderOverlays(); updateUndoButtons();
+  bindFormat(); bindWatermark(); bindCaptions(); bindExport(); bindTimeline(); bindCards(); bindOverlays(); bindMarks(); bindTransitions(); bindGroups();
+  bindPanelToggle();
+  bindGuide({ openTab: t => { const b = document.querySelector(`.tabs button[data-tab=${t}]`); if (b) b.click(); } }); renderOverlays(); updateUndoButtons();
   applyProjectToUI();
   recalc();
   layoutCanvas();
