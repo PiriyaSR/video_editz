@@ -4,7 +4,10 @@ import { Muxer, ArrayBufferTarget, FileSystemWritableFileStreamTarget } from '..
 
 import { TimeStretch } from './stretch.js';
 export const SR = 48000; // all processing happens at 48 kHz (what the noise-removal model needs)
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+const sleep = ms => ((typeof document !== 'undefined' && document.hidden)
+  // a hidden tab slows timers to once a second; a message round-trip is not slowed that way
+  ? new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); })
+  : new Promise(r => setTimeout(r, ms)));
 const abortErr = () => new DOMException('Cancelled', 'AbortError');
 
 // ---------------------------------------------------------------- reading the file

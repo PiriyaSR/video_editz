@@ -8,10 +8,29 @@ import { makeReader, pickAudioCodec, encodeAudioTrack, SR } from './audio.js';
 import { frameOverlays, isActive } from './overlays.js';
 import { transitionAt } from './trans.js';
 import { segDur } from './clips.js';
+import { probeMKV, isMatroska } from './mkv.js';
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+const sleep = ms => ((typeof document !== 'undefined' && document.hidden)
+  // a hidden tab slows timers to once a second; a message round-trip is not slowed that way
+  ? new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); })
+  : new Promise(r => setTimeout(r, ms)));
 
 // ---------- reading the file ----------
+
+// MP4 / MOV / MKV / WebM: find out what is inside, and whether this computer can decode it
+export async function probeAny(file) {
+  let pr;
+  try {
+    const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+    pr = isMatroska(head) ? await probeMKV(file) : await probeMP4(file);
+  } catch (e) { return { ok: false, reason: e.message || String(e) }; }
+  if (pr.ok && window.VideoDecoder) {
+    const v = pr.video;
+    const r = await VideoDecoder.isConfigSupported({ codec: v.codec, codedWidth: v.codedW, codedHeight: v.codedH, description: v.description }).catch(() => ({ supported: false }));
+    if (!r.supported) return { ...pr, ok: false, reason: `This browser cannot decode this video (${v.codec.split('.')[0].toUpperCase()}) for export. It may still preview. ${/^hev|^hvc/.test(v.codec) ? 'For HEVC, Windows needs the "HEVC Video Extensions" and a recent graphics driver.' : ''}`.trim() };
+  }
+  return pr;
+}
 
 export async function probeMP4(file) {
   if (typeof MP4Box === 'undefined') return { ok: false, reason: 'The MP4 reader library did not load.' };

@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 
 const TOUR = [
-  { sel: '#btnOpen', title: 'Open a video', text: 'Start here. Pick a lecture or screen recording from your computer. It is only read, never changed, and nothing is uploaded. No video? Use “Start a slideshow” in the middle of the screen.' },
+  { sel: '#btnOpen', title: 'Open a video', text: 'Start here. Pick a lecture or screen recording (MP4, MOV, MKV or WebM) from your computer. It is only read, never changed, and nothing is uploaded. No video? Use “Start a slideshow” in the middle of the screen.' },
   { sel: '#canvasWrap', title: 'The preview', text: 'This is what the final video will look like, in the shape you pick under Format. When a drawing tool or an overlay is selected you can drag things right here.' },
   { sel: '.transport', title: 'Play and move', text: 'Play, jump back or forward 5 seconds. Space plays or pauses; the arrow keys step one frame (hold Shift for 5 seconds).' },
   { sel: '#tl', title: 'The video timeline', text: 'Each coloured block is a clip. Click a block to jump to it. Split (S) cuts at the playhead; Delete removes the highlighted clip; ◀ ▶ move it earlier or later.' },

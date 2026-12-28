@@ -12,7 +12,7 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 6c</span></div>
+  <div class="brand">🎬 Lecture Video Editor <span class="ver">phase 9</span></div>
   <div class="top-actions">
     <button id="btnOpen" class="primary">Open video</button>
     <span id="chip" class="chip">No video loaded</span>
@@ -21,7 +21,7 @@
     <button id="btnBackup" class="ghost" title="Download all your watermarks, editing settings and added voices as one small file (no videos)">Save backup</button>
     <button id="btnRestore" class="ghost" title="Load a backup file (.zip, or an older .json)">Load backup</button>
   </div>
-  <input type="file" id="fileInput" accept="video/*,.mp4,.mov,.m4v" hidden>
+  <input type="file" id="fileInput" accept="video/*,.mp4,.mov,.m4v,.mkv,.webm" hidden>
   <input type="file" id="restoreInput" accept=".zip,.json,application/zip,application/json" hidden>
 </header>
 
@@ -60,7 +60,7 @@
       <button id="btnMoveL" title="Move the highlighted clip earlier">◀</button>
       <button id="btnMoveR" title="Move the highlighted clip later">▶</button>
       <button id="btnInsert" title="Add another video at the playhead">+ Insert video here</button>
-      <input type="file" id="insInput" accept="video/*,.mp4,.mov,.m4v" hidden>
+      <input type="file" id="insInput" accept="video/*,.mp4,.mov,.m4v,.mkv,.webm" hidden>
       <span class="sep"></span>
       <button id="btnUndo" title="Undo (Ctrl+Z)">↶ Undo</button>
       <button id="btnRedo" title="Redo (Ctrl+Y)">↷ Redo</button>
@@ -309,7 +309,7 @@
       <h4>Inset video (picture-in-picture)</h4>
       <p class="muted small">A small video on top of the main one, for example a rough reference clip. It can swap places with the main video and back. The inset video is shown without its sound.</p>
       <div class="row wrap"><button id="ovAddPip" class="primary">＋ Add inset video…</button></div>
-      <input type="file" id="ovPipInput" accept="video/*,.mp4,.mov,.m4v" hidden>
+      <input type="file" id="ovPipInput" accept="video/*,.mp4,.mov,.m4v,.mkv,.webm" hidden>
       <h4>Pictures, memes and GIFs</h4>
       <p class="muted small">Put a picture or an animated GIF on the video. Drag it in the preview to place it.</p>
       <div class="row wrap"><button id="ovAddImg" class="primary">＋ Add picture / GIF…</button></div>
@@ -505,7 +505,7 @@
       <div id="pkgPickWrap" class="result" hidden>
         <div id="pkgPickText"></div>
         <div class="row"><button id="pkgPick" class="primary">Choose the videos…</button></div>
-        <input type="file" id="pkgVideos" accept="video/*,.mp4,.mov,.m4v" multiple hidden>
+        <input type="file" id="pkgVideos" accept="video/*,.mp4,.mov,.m4v,.mkv,.webm" multiple hidden>
       </div>
       <div id="pkgProgWrap" hidden><div class="progtrack"><div id="pkgBar"></div></div><div id="pkgText" class="muted small"></div></div>
       <div id="pkgMsg" class="result" hidden></div>

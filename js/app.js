@@ -3,7 +3,7 @@ import { keepSegments, keptDuration } from './timeline.js';
 import * as K from './clips.js';
 import { TimelinePlayer } from './player.js';
 import { cuesFromText, fmtTime, parseTime, toSRT, parseSRT } from './captions.js';
-import { probeMP4, exportVideo } from './export.js';
+import { probeAny, exportVideo } from './export.js';
 import { createAudioUI, wetFor } from './audioui.js';
 import { createPack, histGet, histPut } from './pack.js';
 import { drawCard, newCard } from './cards.js';
@@ -239,18 +239,18 @@ async function loadSource(id, file) {
   const src = { id, file, url, el, name: file.name, duration: el.duration, probe: null };
   state.sources.set(id, src);
   el.addEventListener('loadeddata', () => { layoutCanvas(); state.dirty = true; });
-  probeMP4(file).then(pr => {
+  probeAny(file).then(pr => {
     src.probe = pr;
     if (id === firstSrcId()) {
       state.probe = pr;
-      if (!pr.ok) setChip('Preview works, but export needs an MP4/MOV file. ' + pr.reason, 'warn');
+      if (!pr.ok) setChip('Preview works, but this file cannot be exported. ' + pr.reason, 'warn');
       else {
         const v = pr.video;
         const bits = [`${v.dispW}×${v.dispH}`, `${pr.fps.toFixed(0)} fps`, v.codec.split('.')[0].toUpperCase(),
           pr.audio ? (pr.audio.isAAC ? 'AAC audio' : pr.audio.codec + ' audio') : 'no audio', fmtTime(src.duration, false)];
         setChip('✓ ' + bits.join(' · '), pr.notes.length ? 'warn' : 'ok');
       }
-    } else if (!pr.ok) setChip(`“${src.name}” will preview, but export needs an MP4/MOV file. ` + pr.reason, 'warn');
+    } else if (!pr.ok) setChip(`“${src.name}” will preview, but cannot be exported. ` + pr.reason, 'warn');
     recalc();
   });
   return src;
@@ -385,7 +385,7 @@ function renderMissing() {
     b.textContent = 'Open it again';
     b.onclick = () => {
       const inp = document.createElement('input');
-      inp.type = 'file'; inp.accept = 'video/*,.mp4,.mov,.m4v';
+      inp.type = 'file'; inp.accept = 'video/*,.mp4,.mov,.m4v,.mkv,.webm';
       inp.onchange = () => { if (inp.files[0]) reattach(m, inp.files[0]); };
       inp.click();
     };
@@ -1852,14 +1852,14 @@ function exportProblem(needVideo) {
     if (o.type !== 'pip') continue;
     const pr = srcProbe(o.src);
     if (pr === undefined || pr === null) return `Still reading the inset video “${o.name}”… try again in a moment.`;
-    if (!pr.ok) return `Export needs MP4 or MOV files. The inset video “${o.name}”: ${pr.reason}`;
+    if (!pr.ok) return `The inset video “${o.name}” cannot be exported. ${pr.reason}`;
   }
   for (const sg of state.segs) {
     if (sg.kind === 'card') continue;
     if (!sg.probe) return 'Still reading the video files… try again in a moment.';
-    if (!sg.probe.ok) return `Export needs MP4 or MOV files (H.264 video). “${srcName(sg.src)}”: ${sg.probe.reason}`;
+    if (!sg.probe.ok) return `“${srcName(sg.src)}” cannot be exported. ${sg.probe.reason}`;
   }
-  if (state.segs.some(x => x.kind !== 'card') && !refProbe(state.segs)) return 'Export needs at least one readable video (MP4 or MOV).';
+  if (state.segs.some(x => x.kind !== 'card') && !refProbe(state.segs)) return 'Export needs at least one readable video (MP4, MOV, MKV or WebM).';
   return '';
 }
 const refProbe = segs => { const g = segs.find(x => x.kind !== 'card' && x.probe && x.probe.ok); return g ? g.probe : (srcProbe('s0') && srcProbe('s0').ok ? srcProbe('s0') : null); };
@@ -1940,7 +1940,7 @@ async function runExport(bench) {
   }
   if (!bench && target === 'memory') {
     const estMB = (bitrate + 128000) * total / 8 / 1048576;
-    if (estMB > 1500 && !confirm(`This export will be about ${(estMB / 1024).toFixed(1)} GB and will be built in memory. Tick “Save straight to disk” for long videos. Continue anyway?`)) return;
+    if (estMB > 700 && !confirm(`This export will be about ${(estMB / 1024).toFixed(1)} GB and will be built in memory. Tick “Save straight to disk” for long videos. Continue anyway?`)) return;
   }
 
   let audioPlan;
@@ -1952,6 +1952,11 @@ async function runExport(bench) {
   $('expResult').hidden = true;
   const beforeUnload = ev => { ev.preventDefault(); ev.returnValue = ''; };
   window.addEventListener('beforeunload', beforeUnload);
+  // keep the screen from sleeping during a long export (the computer going to sleep would stop it)
+  let wake = null;
+  try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) { wake = null; }
+  const hiddenNote = () => { if (document.hidden && state.exporting) setChip('Export running in the background; it is faster when this tab is visible.', 'warn'); };
+  document.addEventListener('visibilitychange', hiddenNote);
 
   try {
     const res = await exportVideo({
@@ -1987,6 +1992,8 @@ async function runExport(bench) {
     console.error(err);
   } finally {
     window.removeEventListener('beforeunload', beforeUnload);
+    document.removeEventListener('visibilitychange', hiddenNote);
+    try { if (wake) wake.release(); } catch (e) { /* ignore */ }
     state.exporting = false;
     state.abort = null;
     setBusy(false);
